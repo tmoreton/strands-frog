@@ -15,3 +15,9 @@ frog_theme_overlay_pixels:
 .global frog_astronaut_pixels
 frog_astronaut_pixels:
 .incbin "@frog_astronaut@"
+
+.section .rodata.frog_costumes, "a"
+.balign 4
+.global frog_costume_pixels
+frog_costume_pixels:
+.incbin "@frog_costumes@"

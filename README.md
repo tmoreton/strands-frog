@@ -1,6 +1,6 @@
 # Strands Frog
 
-Turn a round Waveshare ESP32-S3 touchscreen into a pocket voice assistant. Hold the top button to ask a question and release it to see and hear the answer. Double-tap to start or stop a longer recording and read the timestamped transcript. The Frog connects directly to the cloud over Wi-Fi after setup.
+Turn a round Waveshare ESP32-S3 touchscreen into a pocket voice assistant with an animated pixel frog. Hold the top button to ask a question and release it to see and hear the answer. Double-tap to start or stop a longer recording and read the timestamped transcript. The Frog connects directly to the cloud over Wi-Fi after setup.
 
 ## What you need
 
@@ -76,14 +76,14 @@ uvx --from 'esptool==5.6.0' esptool --chip esp32s3 --port "$PORT" \
 
 1. While the frog shows **Wi-Fi setup**, connect it to your unlocked Mac with a USB-C data cable, or join the `Strands-Frog-…` network on your phone using the password shown on the frog. Stay on that network if your phone says there’s no internet.
 2. Open `http://frog.local/` if the setup page doesn’t open automatically. If the name doesn’t resolve, use `http://192.168.7.1/` over USB or `http://192.168.4.1/` over Wi-Fi. Pick your 2.4 GHz network, enter its password, and tap **Connect**.
-3. Wait for the frog to appear alone in the center of the screen and wave. Hold the top button, ask “How do wood frogs survive freezing in winter?”, then release. After **Listening** and **Thinking**, the answer appears under the frog.
+3. Wait for the pixel frog to appear alone in the center of the screen. It blinks, hops, and flicks its tongue. Hold the top button, ask “How do wood frogs survive freezing in winter?”, then release. After **Listening** and **Thinking**, the answer appears under the frog.
 
 If the frog returns to setup, use the password currently shown on the gadget and check the network credentials. To change networks, tap the lower button, swipe left twice to **Wi-Fi setup**, then tap **Open setup**. You can also hold the lower button for three seconds and release.
 
 | Control | Action |
 | --- | --- |
-| Tap the idle screen | Send a star around the Astronaut helmet, or make the frog hop and wink in the other themes |
-| Swipe left or right on the idle screen | Switch between Classic, Wizard, Garden, and Astronaut |
+| Tap the idle screen | Make the frog hop and flick its tongue. Astronaut also sends a star around its helmet. |
+| Swipe left or right on the idle screen | Switch between Classic, Wizard, Garden, Astronaut, Crown, and Knight |
 | Hold the top button, then release | Talk and send a question |
 | Double-tap the top button | Start or stop a long transcript |
 | Tap the top button | Deep sleep when idle. During a long recording, turn off the screen and keep recording. |

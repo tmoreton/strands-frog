@@ -68,12 +68,23 @@ static const frog_frame_t ready_frames[] = {
     {FROG_WAVE_MID, 0, 0, 64}, {FROG_WAVE_OUT, 0, 0, 104},
     {FROG_WAVE_MID, 0, 0, 64}, {FROG_WAVE_IN, 0, 0, 80},
     {FROG_WAVE_LIFT, 0, 0, 82},
-    {FROG_IDLE, 0, 0, 1220}, {FROG_BLINK, 0, 0, 110}, {FROG_IDLE, 0, 0, 3300},
+    {FROG_IDLE, 0, 0, 1450}, {FROG_BLINK, 0, 0, 110}, {FROG_IDLE, 0, 0, 740},
+    {FROG_CROUCH, 0, 3, 100}, {FROG_HOP, -4, -6, 90}, {FROG_HOP, -8, -10, 100},
+    {FROG_CROUCH, -8, 3, 100}, {FROG_IDLE, -8, 0, 180},
+    {FROG_CROUCH, -8, 3, 100}, {FROG_HOP, 0, -10, 100}, {FROG_HOP, 8, -6, 90},
+    {FROG_CROUCH, 8, 3, 100}, {FROG_IDLE, 8, 0, 180},
+    {FROG_CROUCH, 8, 3, 100}, {FROG_HOP, 4, -6, 90},
+    {FROG_CROUCH, 0, 3, 100}, {FROG_IDLE, 0, 0, 1250},
+    {FROG_TONGUE_SHORT, 0, 0, 85}, {FROG_TONGUE_LONG, 0, 0, 140},
+    {FROG_TONGUE_SHORT, 0, 0, 85}, {FROG_HAPPY, 0, 0, 330},
+    {FROG_IDLE, 0, 0, 1650}, {FROG_BLINK, 0, 0, 110}, {FROG_IDLE, 0, 0, 950},
 };
 
 static const frog_frame_t tap_frames[] = {
-    {FROG_CROUCH, 0, 3, 75}, {FROG_HOP, 0, -8, 65}, {FROG_HOP, 0, -24, 125},
-    {FROG_HOP, 0, -10, 65}, {FROG_CROUCH, 0, 3, 80}, {FROG_WINK, 0, 0, 270},
+    {FROG_CROUCH, 0, 4, 90}, {FROG_HOP, 0, -10, 75}, {FROG_HOP, 0, -26, 140},
+    {FROG_HOP, 0, -12, 75}, {FROG_CROUCH, 0, 4, 90},
+    {FROG_TONGUE_SHORT, 0, 0, 80}, {FROG_TONGUE_LONG, 0, 0, 210},
+    {FROG_TONGUE_SHORT, 0, 0, 80}, {FROG_WINK, 0, 0, 210},
 };
 static const frog_motion_t tap_motion = MOTION(tap_frames, 0);
 
@@ -141,8 +152,18 @@ typedef enum {
     FROG_THEME_WIZARD,
     FROG_THEME_GARDEN,
     FROG_THEME_ASTRONAUT,
+    FROG_THEME_CROWN,
+    FROG_THEME_KNIGHT,
     FROG_THEME_COUNT,
 } frog_theme_t;
+
+static const lv_image_dsc_t *const theme_accessories[FROG_THEME_COUNT] = {
+    [FROG_THEME_WIZARD] = &frog_theme_overlays[0],
+    [FROG_THEME_GARDEN] = &frog_theme_overlays[1],
+    [FROG_THEME_ASTRONAUT] = &frog_astronaut_helmet,
+    [FROG_THEME_CROWN] = &frog_royal_crown,
+    [FROG_THEME_KNIGHT] = &frog_knight_helmet,
+};
 
 static frog_theme_t frog_theme = FROG_THEME_CLASSIC;
 static struct {
@@ -337,7 +358,8 @@ void board_ui_set_audio_level(unsigned level)
 
 static void position_frog_accessory(int32_t x, int32_t y)
 {
-    int32_t accessory_y = frog_theme == FROG_THEME_ASTRONAUT ? y : y - FROG_ACCESSORY_Y;
+    bool raised = frog_theme == FROG_THEME_WIZARD || frog_theme == FROG_THEME_GARDEN;
+    int32_t accessory_y = raised ? y - FROG_ACCESSORY_Y : y;
     if (frog_theme == FROG_THEME_WIZARD) {
         // Keep the hat tip on the round panel during the compact reply hop.
         accessory_y = LV_MAX(accessory_y, 6);
@@ -456,9 +478,7 @@ static void cycle_frog_theme(int direction)
     cancel_star_orbit();
     frog_theme = (frog_theme + FROG_THEME_COUNT + direction) % FROG_THEME_COUNT;
     if (frog_theme != FROG_THEME_CLASSIC) {
-        const lv_image_dsc_t *overlay = frog_theme == FROG_THEME_ASTRONAUT ?
-                                        &frog_astronaut_helmet : &frog_theme_overlays[frog_theme - FROG_THEME_WIZARD];
-        lv_image_set_src(frog_accessory, overlay);
+        lv_image_set_src(frog_accessory, theme_accessories[frog_theme]);
         position_frog_accessory(lv_obj_get_style_x(frog, LV_PART_MAIN),
                                 lv_obj_get_style_y(frog, LV_PART_MAIN));
     }
@@ -498,10 +518,9 @@ static void on_home_touch(lv_event_t *event)
         if (LV_ABS(dx) >= HOME_SWIPE_PX && LV_ABS(dx) > LV_ABS(dy)) {
             cycle_frog_theme(dx < 0 ? 1 : -1);
         } else if (!home_touch.moved && lv_tick_elaps(home_touch.started_at) < HOME_TAP_MS) {
+            animate_frog(&tap_motion, frog_y);
             if (frog_theme == FROG_THEME_ASTRONAUT) {
                 start_star_orbit();
-            } else {
-                animate_frog(&tap_motion, frog_y);
             }
         }
     }

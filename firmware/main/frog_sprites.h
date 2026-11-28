@@ -25,6 +25,8 @@ typedef enum {
     FROG_WAVE_IN,
     FROG_WAVE_MID,
     FROG_WAVE_OUT,
+    FROG_TONGUE_SHORT,
+    FROG_TONGUE_LONG,
     FROG_SPRITE_COUNT,
 } frog_sprite_t;
 
@@ -34,3 +36,5 @@ extern const lv_image_dsc_t frog_sprites[FROG_SPRITE_COUNT];
 extern const lv_image_dsc_t frog_theme_overlays[2];
 extern const lv_image_dsc_t frog_astronaut_helmet;
 extern const lv_image_dsc_t frog_orbit_star;
+extern const lv_image_dsc_t frog_royal_crown;
+extern const lv_image_dsc_t frog_knight_helmet;

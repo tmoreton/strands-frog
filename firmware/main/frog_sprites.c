@@ -3,6 +3,7 @@
 extern const uint8_t frog_frame_pixels[];
 extern const uint8_t frog_theme_overlay_pixels[];
 extern const uint8_t frog_astronaut_pixels[];
+extern const uint8_t frog_costume_pixels[];
 
 #define FRAME_BYTES (FROG_SPRITE_WIDTH * FROG_SPRITE_HEIGHT * sizeof(uint16_t))
 
@@ -32,6 +33,8 @@ const lv_image_dsc_t frog_sprites[FROG_SPRITE_COUNT] = {
     SPRITE(FROG_WAVE_IN),
     SPRITE(FROG_WAVE_MID),
     SPRITE(FROG_WAVE_OUT),
+    SPRITE(FROG_TONGUE_SHORT),
+    SPRITE(FROG_TONGUE_LONG),
 };
 
 #define ARGB_BYTES(width, height) ((width) * (height) * sizeof(uint32_t))
@@ -59,3 +62,9 @@ const lv_image_dsc_t frog_astronaut_helmet =
 
 const lv_image_dsc_t frog_orbit_star =
     ARGB_IMAGE(frog_astronaut_pixels + HELMET_BYTES, FROG_ORBIT_STAR_WIDTH, FROG_ORBIT_STAR_HEIGHT);
+
+const lv_image_dsc_t frog_royal_crown =
+    ARGB_IMAGE(frog_costume_pixels, FROG_SPRITE_WIDTH, FROG_SPRITE_HEIGHT);
+
+const lv_image_dsc_t frog_knight_helmet =
+    ARGB_IMAGE(frog_costume_pixels + HELMET_BYTES, FROG_SPRITE_WIDTH, FROG_SPRITE_HEIGHT);
