@@ -23,10 +23,13 @@
 #include "esp_wifi_default.h"
 #include "freertos/FreeRTOS.h"
 #include "mdns.h"
+#include "nvs.h"
 #include "portal_dns.h"
 #include "usb_setup.h"
+#include "wifi_profiles.h"
 
 #define SCAN_RESULTS 24
+#define FORM_CAPACITY 640
 #define PORTAL_HOSTNAME "frog"
 #define PORTAL_LOCAL_HOST PORTAL_HOSTNAME ".local"
 
@@ -45,7 +48,9 @@ static char portal_host[16];
 static char usb_host[16];
 static char portal_url[sizeof("http:///") + sizeof(portal_host) - 1];
 static esp_timer_handle_t reboot_timer;
-static esp_err_t (*save_wifi)(const char *ssid, const char *password);
+static wifi_profiles_t profiles;
+static bool profiles_need_reload;
+static bool profiles_unreadable;
 static portMUX_TYPE scan_lock = portMUX_INITIALIZER_UNLOCKED;
 static bool scanning;
 static size_t network_count;
@@ -93,15 +98,19 @@ static esp_err_t show_form(httpd_req_t *req)
     }
     ESP_LOGI(TAG, "Serving Wi-Fi setup page");
     const char marker[] = "__SETUP_NONCE__";
-    const char *nonce = strstr(setup_html, marker);
-    if (nonce == NULL) {
+    if (strstr(setup_html, marker) == NULL) {
         return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Couldn't open Wi-Fi setup.");
     }
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    ESP_RETURN_ON_ERROR(httpd_resp_send_chunk(req, setup_html, nonce - setup_html), TAG, "Send setup page");
-    ESP_RETURN_ON_ERROR(httpd_resp_sendstr_chunk(req, form_nonce), TAG, "Send setup nonce");
-    ESP_RETURN_ON_ERROR(httpd_resp_sendstr_chunk(req, nonce + sizeof(marker) - 1), TAG, "Finish setup page");
+    const char *cursor = setup_html;
+    const char *nonce;
+    while ((nonce = strstr(cursor, marker)) != NULL) {
+        ESP_RETURN_ON_ERROR(httpd_resp_send_chunk(req, cursor, nonce - cursor), TAG, "Send setup page");
+        ESP_RETURN_ON_ERROR(httpd_resp_sendstr_chunk(req, form_nonce), TAG, "Send setup nonce");
+        cursor = nonce + sizeof(marker) - 1;
+    }
+    ESP_RETURN_ON_ERROR(httpd_resp_sendstr_chunk(req, cursor), TAG, "Finish setup page");
     return httpd_resp_send_chunk(req, NULL, 0);
 }
 
@@ -228,18 +237,6 @@ static esp_err_t show_networks(httpd_req_t *req)
     return err;
 }
 
-static esp_err_t scan_again(httpd_req_t *req)
-{
-    if (!is_portal_host(req) || req->content_len != 0) {
-        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid Wi-Fi scan request.");
-    }
-    if (start_network_scan() != ESP_OK) {
-        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Couldn't scan for Wi-Fi.");
-    }
-    httpd_resp_set_status(req, "202 Accepted");
-    return httpd_resp_send(req, NULL, 0);
-}
-
 static int hex_digit(char ch)
 {
     if (ch >= '0' && ch <= '9') {
@@ -277,9 +274,21 @@ static bool decode_field(const char *encoded, char *field, size_t capacity)
     return true;
 }
 
-static bool parse_form(char *form, char ssid[33], char password[65])
+enum {
+    FORM_NONCE = 1,
+    FORM_SSID = 2,
+    FORM_PASSWORD = 4,
+};
+
+typedef struct {
+    char nonce[sizeof(form_nonce)];
+    char ssid[33];
+    char password[65];
+} setup_form_t;
+
+static bool parse_form(char *form, setup_form_t *values, unsigned expected_fields)
 {
-    bool valid_nonce = false;
+    unsigned found = 0;
     char *remaining;
     for (char *field = strtok_r(form, "&", &remaining); field != NULL;
          field = strtok_r(NULL, "&", &remaining)) {
@@ -288,54 +297,275 @@ static bool parse_form(char *form, char ssid[33], char password[65])
             return false;
         }
         *value++ = '\0';
-        if (strcmp(field, "nonce") == 0) {
-            valid_nonce = strcmp(value, form_nonce) == 0;
-        } else if (strcmp(field, "ssid") == 0) {
-            if (!decode_field(value, ssid, 33)) {
-                return false;
-            }
-        } else if (strcmp(field, "password") == 0 && !decode_field(value, password, 65)) {
+        char name[16];
+        if (!decode_field(field, name, sizeof(name))) {
             return false;
         }
+        unsigned flag;
+        char *destination;
+        size_t capacity;
+        if (strcmp(name, "nonce") == 0) {
+            flag = FORM_NONCE;
+            destination = values->nonce;
+            capacity = sizeof(values->nonce);
+        } else if (strcmp(name, "ssid") == 0) {
+            flag = FORM_SSID;
+            destination = values->ssid;
+            capacity = sizeof(values->ssid);
+        } else if (strcmp(name, "password") == 0) {
+            flag = FORM_PASSWORD;
+            destination = values->password;
+            capacity = sizeof(values->password);
+        } else {
+            return false;
+        }
+        if ((found & flag) || !(expected_fields & flag) || !decode_field(value, destination, capacity)) {
+            return false;
+        }
+        found |= flag;
     }
-    size_t password_length = strlen(password);
-    return valid_nonce && ssid[0] && (password_length == 0 ||
-        (password_length >= 8 && (password_length < 64 ||
-         strspn(password, "0123456789abcdefABCDEF") == 64)));
+    return found == expected_fields && strcmp(values->nonce, form_nonce) == 0 &&
+           (!(expected_fields & FORM_SSID) || values->ssid[0] != '\0');
 }
 
-static esp_err_t save_form(httpd_req_t *req)
+static bool receive_form(httpd_req_t *req, setup_form_t *values, unsigned expected_fields)
 {
-    if (!is_portal_host(req)) {
-        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Open the setup address shown on the frog.");
+    static const char form_type[] = "application/x-www-form-urlencoded";
+    char content_type[80];
+    if (!is_portal_host(req) ||
+        httpd_req_get_hdr_value_str(req, "Content-Type", content_type, sizeof(content_type)) != ESP_OK ||
+        strncasecmp(content_type, form_type, sizeof(form_type) - 1) != 0 ||
+        (content_type[sizeof(form_type) - 1] != '\0' && content_type[sizeof(form_type) - 1] != ';')) {
+        return false;
     }
-    char form[384];
+    char form[FORM_CAPACITY];
     size_t length = req->content_len;
     if (length == 0 || length >= sizeof(form)) {
-        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid Wi-Fi form.");
+        return false;
     }
     for (size_t offset = 0; offset < length;) {
         int received = httpd_req_recv(req, form + offset, length - offset);
         if (received <= 0) {
-            return ESP_FAIL;
+            return false;
         }
         offset += received;
     }
+    if (memchr(form, '\0', length) != NULL) {
+        return false;
+    }
     form[length] = '\0';
-    char ssid[33] = {0};
-    char password[65] = {0};
-    if (!parse_form(form, ssid, password)) {
-        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
-                                  "Check the network name and password, then reload the setup page.");
-    }
-    if (save_wifi(ssid, password) != ESP_OK) {
-        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Couldn't save Wi-Fi settings.");
-    }
+    return parse_form(form, values, expected_fields);
+}
+
+static esp_err_t send_feedback(httpd_req_t *req, const char *status, bool ok, const char *message)
+{
+    httpd_resp_set_status(req, status);
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    ESP_LOGI(TAG, "Wi-Fi settings saved; restarting");
-    esp_err_t result = httpd_resp_sendstr(req, "Wi-Fi credentials saved. The frog will wave once it joins Wi-Fi.");
-    ESP_ERROR_CHECK_WITHOUT_ABORT(esp_timer_start_once(reboot_timer, 900000));
+    char accept[96];
+    if (httpd_req_get_hdr_value_str(req, "Accept", accept, sizeof(accept)) == ESP_OK &&
+        strstr(accept, "application/json") != NULL) {
+        cJSON *root = cJSON_CreateObject();
+        bool created = root && cJSON_AddBoolToObject(root, "ok", ok) &&
+                       cJSON_AddStringToObject(root, "message", message);
+        char *json = created ? cJSON_PrintUnformatted(root) : NULL;
+        cJSON_Delete(root);
+        if (json == NULL) {
+            return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Couldn't send setup feedback.");
+        }
+        httpd_resp_set_type(req, "application/json");
+        esp_err_t err = httpd_resp_sendstr(req, json);
+        cJSON_free(json);
+        return err;
+    }
+
+    // Feedback copy is fixed server text. Network names never enter this HTML.
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    ESP_RETURN_ON_ERROR(httpd_resp_sendstr_chunk(req,
+        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">"
+        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+        "<title>Strands Wi-Fi setup</title><body style=\"background:#000;color:#eee;"
+        "font:18px system-ui;max-width:420px;margin:48px auto;padding:20px\">"
+        "<h1>Wi-Fi setup</h1><p>"), TAG, "Send feedback page");
+    ESP_RETURN_ON_ERROR(httpd_resp_sendstr_chunk(req, message), TAG, "Send feedback text");
+    ESP_RETURN_ON_ERROR(httpd_resp_sendstr_chunk(req,
+        "</p><p><a style=\"color:#95eca0\" href=\"/\">Add or manage networks</a></p>"),
+        TAG, "Send setup link");
+    if (profiles.count != 0 && strcmp(req->uri, "/connect") != 0 && is_portal_host(req)) {
+        ESP_RETURN_ON_ERROR(httpd_resp_sendstr_chunk(req,
+            "<form method=\"post\" action=\"/connect\"><input type=\"hidden\" name=\"nonce\" value=\""),
+            TAG, "Send connect form");
+        ESP_RETURN_ON_ERROR(httpd_resp_sendstr_chunk(req, form_nonce), TAG, "Send connect nonce");
+        ESP_RETURN_ON_ERROR(httpd_resp_sendstr_chunk(req,
+            "\"><button style=\"font:inherit;padding:12px 24px\">Connect</button></form>"),
+            TAG, "Send connect button");
+    }
+    ESP_RETURN_ON_ERROR(httpd_resp_sendstr_chunk(req, "</body></html>"), TAG, "Finish feedback page");
+    return httpd_resp_send_chunk(req, NULL, 0);
+}
+
+static esp_err_t invalid_form(httpd_req_t *req)
+{
+    return send_feedback(req, "400 Bad Request", false,
+                         "Check your entries and reload the Frog setup page, then try again.");
+}
+
+static esp_err_t reload_profiles(void)
+{
+    wifi_profiles_t next;
+    esp_err_t err = wifi_profiles_load(&next);
+    if (err == ESP_OK || err == ESP_ERR_NVS_NOT_FOUND) {
+        profiles = next;
+        profiles_need_reload = false;
+        return ESP_OK;
+    }
+    return err;
+}
+
+static esp_err_t profile_save_error(httpd_req_t *req)
+{
+    // A failed commit can still have written a complete blob. Re-read before retrying.
+    profiles_need_reload = true;
+    return send_feedback(req, "500 Internal Server Error", false,
+                         "Couldn't save the change. Reload the network list before trying again.");
+}
+
+static esp_err_t show_profiles(httpd_req_t *req)
+{
+    if (!is_portal_host(req)) {
+        return redirect_to_portal(req);
+    }
+    if (profiles_need_reload && reload_profiles() != ESP_OK) {
+        return send_feedback(req, "500 Internal Server Error", false,
+                             "Couldn't read saved networks. Reload this page and try again.");
+    }
+    cJSON *root = cJSON_CreateObject();
+    cJSON *list = root ? cJSON_AddArrayToObject(root, "profiles") : NULL;
+    bool ok = list != NULL;
+    if (ok && profiles_unreadable) {
+        ok = cJSON_AddStringToObject(root, "warning",
+            "Saved networks couldn't be read. Save a network to replace the damaged list.") != NULL;
+    }
+    for (unsigned i = 0; ok && i < profiles.count; ++i) {
+        cJSON *entry = cJSON_CreateObject();
+        if (entry == NULL || !cJSON_AddItemToArray(list, entry)) {
+            cJSON_Delete(entry);
+            ok = false;
+        } else {
+            ok = cJSON_AddStringToObject(entry, "ssid", profiles.entries[i].ssid) &&
+                 cJSON_AddBoolToObject(entry, "preferred", i == 0);
+        }
+    }
+    char *json = ok ? cJSON_PrintUnformatted(root) : NULL;
+    cJSON_Delete(root);
+    if (json == NULL) {
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Couldn't list saved networks.");
+    }
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    esp_err_t err = httpd_resp_sendstr(req, json);
+    cJSON_free(json);
+    return err;
+}
+
+static esp_err_t save_form(httpd_req_t *req)
+{
+    setup_form_t values = {0};
+    if (!receive_form(req, &values, FORM_NONCE | FORM_SSID | FORM_PASSWORD)) {
+        return invalid_form(req);
+    }
+    if (profiles_need_reload && reload_profiles() != ESP_OK) {
+        return profile_save_error(req);
+    }
+    esp_err_t err = wifi_profiles_save_network(&profiles, values.ssid, values.password);
+    bool full = profiles.count == WIFI_PROFILES_MAX;
+    for (unsigned i = 0; full && i < profiles.count; ++i) {
+        full = strcmp(profiles.entries[i].ssid, values.ssid) != 0;
+    }
+    if (err == ESP_ERR_NO_MEM && full) {
+        return send_feedback(req, "409 Conflict", false,
+                             "Five networks are saved. Forget one before adding another.");
+    }
+    if (err == ESP_ERR_INVALID_ARG) {
+        return send_feedback(req, "400 Bad Request", false,
+                             "Use a network name up to 32 bytes and a password of 8 to 63 characters or 64 hexadecimal digits. Leave it blank for an open network.");
+    }
+    if (err != ESP_OK) {
+        return profile_save_error(req);
+    }
+    profiles_unreadable = false;
+    ESP_LOGI(TAG, "Saved Wi-Fi profile");
+    return send_feedback(req, "200 OK", true,
+                         "Network saved. Add another network, or select Connect when you're ready.");
+}
+
+static esp_err_t prefer_profile(httpd_req_t *req)
+{
+    setup_form_t values = {0};
+    if (!receive_form(req, &values, FORM_NONCE | FORM_SSID)) {
+        return invalid_form(req);
+    }
+    if (profiles_need_reload && reload_profiles() != ESP_OK) {
+        return profile_save_error(req);
+    }
+    esp_err_t err = wifi_profiles_prefer(&profiles, values.ssid);
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        return send_feedback(req, "404 Not Found", false, "This network is no longer saved. Reload the list.");
+    }
+    if (err != ESP_OK) {
+        return profile_save_error(req);
+    }
+    return send_feedback(req, "200 OK", true, "The Frog will try this network first.");
+}
+
+static esp_err_t forget_profile(httpd_req_t *req)
+{
+    setup_form_t values = {0};
+    if (!receive_form(req, &values, FORM_NONCE | FORM_SSID)) {
+        return invalid_form(req);
+    }
+    if (profiles_need_reload && reload_profiles() != ESP_OK) {
+        return profile_save_error(req);
+    }
+    esp_err_t err = wifi_profiles_forget(&profiles, values.ssid);
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        return send_feedback(req, "404 Not Found", false, "This network is no longer saved. Reload the list.");
+    }
+    if (err != ESP_OK) {
+        return profile_save_error(req);
+    }
+    return send_feedback(req, "200 OK", true, "Network forgotten.");
+}
+
+static esp_err_t connect_profiles(httpd_req_t *req)
+{
+    setup_form_t values = {0};
+    if (!receive_form(req, &values, FORM_NONCE)) {
+        return invalid_form(req);
+    }
+    if (profiles_need_reload && reload_profiles() != ESP_OK) {
+        return profile_save_error(req);
+    }
+    if (profiles.count == 0) {
+        return send_feedback(req, "400 Bad Request", false, "Save a network before connecting.");
+    }
+    esp_err_t result = send_feedback(req, "200 OK", true,
+        "Saved networks are ready. The Frog is restarting to join Wi-Fi. Wait for it to appear and wave.");
+    if (result == ESP_OK) {
+        ESP_ERROR_CHECK_WITHOUT_ABORT(esp_timer_start_once(reboot_timer, 900000));
+    }
     return result;
+}
+
+static esp_err_t scan_again(httpd_req_t *req)
+{
+    setup_form_t values = {0};
+    if (!receive_form(req, &values, FORM_NONCE)) {
+        return invalid_form(req);
+    }
+    if (start_network_scan() != ESP_OK) {
+        return send_feedback(req, "500 Internal Server Error", false, "Couldn't scan for Wi-Fi.");
+    }
+    return send_feedback(req, "202 Accepted", true, "Looking for networks.");
 }
 
 static void reboot(void *context)
@@ -368,9 +598,16 @@ static esp_err_t start_portal_discovery(esp_netif_t *usb)
     return ESP_OK;
 }
 
-esp_err_t wifi_setup_start(esp_err_t (*save)(const char *ssid, const char *password))
+esp_err_t wifi_setup_start(void)
 {
-    save_wifi = save;
+    esp_err_t profile_error = reload_profiles();
+    if (profile_error == ESP_ERR_INVALID_RESPONSE) {
+        profiles = (wifi_profiles_t){.version = WIFI_PROFILES_VERSION};
+        profiles_unreadable = true;
+        ESP_LOGW(TAG, "Saved network list is invalid; waiting for replacement in setup");
+    } else {
+        ESP_RETURN_ON_ERROR(profile_error, TAG, "Read saved networks");
+    }
     // Setup runs without audio/ADC. Seed the password before the Wi-Fi radio starts.
     uint8_t random[8];
     bootloader_random_enable();
@@ -434,6 +671,7 @@ esp_err_t wifi_setup_start(esp_err_t (*save)(const char *ssid, const char *passw
     server_config.lru_purge_enable = true;
     server_config.recv_wait_timeout = 3;
     server_config.stack_size = 6144;
+    server_config.max_uri_handlers = 12;
     httpd_handle_t server = NULL;
     ESP_RETURN_ON_ERROR(httpd_start(&server, &server_config), TAG, "Start setup page");
     const httpd_uri_t form = {.uri = "/", .method = HTTP_GET, .handler = show_form};
@@ -441,11 +679,19 @@ esp_err_t wifi_setup_start(esp_err_t (*save)(const char *ssid, const char *passw
     const httpd_uri_t list = {.uri = "/networks", .method = HTTP_GET, .handler = show_networks};
     const httpd_uri_t scan = {.uri = "/scan", .method = HTTP_POST, .handler = scan_again};
     const httpd_uri_t submit = {.uri = "/save", .method = HTTP_POST, .handler = save_form};
+    const httpd_uri_t saved = {.uri = "/profiles", .method = HTTP_GET, .handler = show_profiles};
+    const httpd_uri_t prefer = {.uri = "/prefer", .method = HTTP_POST, .handler = prefer_profile};
+    const httpd_uri_t forget = {.uri = "/forget", .method = HTTP_POST, .handler = forget_profile};
+    const httpd_uri_t connect = {.uri = "/connect", .method = HTTP_POST, .handler = connect_profiles};
     ESP_RETURN_ON_ERROR(httpd_register_uri_handler(server, &form), TAG, "Register setup page");
     ESP_RETURN_ON_ERROR(httpd_register_uri_handler(server, &frog), TAG, "Register frog logo");
     ESP_RETURN_ON_ERROR(httpd_register_uri_handler(server, &list), TAG, "Register network list");
     ESP_RETURN_ON_ERROR(httpd_register_uri_handler(server, &scan), TAG, "Register network scan");
     ESP_RETURN_ON_ERROR(httpd_register_uri_handler(server, &submit), TAG, "Register setup form");
+    ESP_RETURN_ON_ERROR(httpd_register_uri_handler(server, &saved), TAG, "Register saved networks");
+    ESP_RETURN_ON_ERROR(httpd_register_uri_handler(server, &prefer), TAG, "Register first network");
+    ESP_RETURN_ON_ERROR(httpd_register_uri_handler(server, &forget), TAG, "Register forget network");
+    ESP_RETURN_ON_ERROR(httpd_register_uri_handler(server, &connect), TAG, "Register connect");
     ESP_RETURN_ON_ERROR(httpd_register_err_handler(server, HTTPD_404_NOT_FOUND, redirect_unknown_page),
                         TAG, "Register setup redirect");
     // The default DHCP configuration advertises the SoftAP's address as DNS.

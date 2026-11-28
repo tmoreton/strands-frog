@@ -1,5 +1,6 @@
 #include <stdatomic.h>
 #include <stdbool.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/time.h>
@@ -28,6 +29,7 @@
 #include "nvs.h"
 #include "nvs_flash.h"
 #include "voice_client.h"
+#include "wifi_profiles.h"
 #include "wifi_setup.h"
 
 #define CONNECTED BIT0
@@ -47,7 +49,7 @@
 #define LOWER_TAP_MS 350
 #define SETUP_HOLD_MS 3000
 #define BATTERY_POLL_MS 5000
-#define WIFI_SETUP_TIMEOUT_US 20000000
+#define WIFI_CONNECT_TIMEOUT_US 15000000
 #define AXP2101_ADDRESS 0x34
 #define SECONDS_PER_DAY 86400
 #define CLOCK_LIMIT 4102444800ULL  // 2100-01-01 UTC
@@ -57,6 +59,12 @@ _Static_assert(STRANDS_BUILD_EPOCH >= 1700000000 && STRANDS_BUILD_EPOCH < CLOCK_
 
 static const char *TAG = "strands_button";
 static const char *SETTINGS_NAMESPACE = "strands_demo";
+ESP_EVENT_DEFINE_BASE(FROG_NETWORK_EVENT);
+
+enum {
+    NETWORK_RETRY,
+    NETWORK_TIMEOUT,
+};
 
 typedef enum {
     TURN_IDLE,
@@ -105,18 +113,14 @@ typedef struct {
 
 _Static_assert(sizeof(wav_header_t) == 44, "WAV header must be 44 bytes");
 
-typedef struct {
-    char ssid[33];
-    char password[65];
-    char reserved[160 + 65]; // Legacy URL and token slots in the NVS blob.
-} wifi_settings_t;
-
-_Static_assert(sizeof(wifi_settings_t) == 323, "Wi-Fi settings must retain the existing NVS format");
-
-static wifi_settings_t settings;
+static wifi_profiles_t wifi_profiles;
+static esp_netif_t *wifi_netif;
+// Network events serialize profile selection and Wi-Fi driver calls.
+static unsigned wifi_profile_index;
+static bool wifi_retry_pending;
 static EventGroupHandle_t device_events;
 static esp_timer_handle_t reconnect_timer;
-static esp_timer_handle_t setup_fallback_timer;
+static esp_timer_handle_t connect_timeout_timer;
 static TaskHandle_t voice_task;
 static atomic_int turn_state;
 static atomic_uint speaker_volume = DEFAULT_SPEAKER_VOLUME;
@@ -371,6 +375,8 @@ static void sleep_device(void)
     if (err == ESP_OK && board_ui_set_sleeping(true)) {
         err = esp_wifi_stop();
         if (err == ESP_OK) {
+            esp_timer_stop(reconnect_timer);
+            esp_timer_stop(connect_timeout_timer);
             board_ui_prepare_standby();
             ESP_LOGI(TAG, "Entering deep sleep. Tap PWR or BOOT to wake.");
             esp_deep_sleep_start();
@@ -978,46 +984,120 @@ static void voice_worker(void *context)
 static void retry_wifi(void *context)
 {
     (void)context;
-    if (atomic_load(&turn_state) == TURN_STANDBY) {
-        return;
-    }
-    esp_err_t result = esp_wifi_connect();
-    if (result != ESP_OK) {
-        ESP_LOGW(TAG, "Wi-Fi retry failed: %s", esp_err_to_name(result));
+    if (esp_event_post(FROG_NETWORK_EVENT, NETWORK_RETRY, NULL, 0, 0) != ESP_OK) {
+        esp_timer_start_once(reconnect_timer, 1000000);
     }
 }
 
-static void wifi_setup_timeout(void *context)
+static void wifi_connect_timeout(void *context)
 {
     (void)context;
-    if (connected()) {
+    if (esp_event_post(FROG_NETWORK_EVENT, NETWORK_TIMEOUT, NULL, 0, 0) != ESP_OK) {
+        esp_timer_start_once(connect_timeout_timer, 1000000);
+    }
+}
+
+static void try_next_wifi_profile(void)
+{
+    esp_timer_stop(connect_timeout_timer);
+    wifi_profile_index = (wifi_profile_index + 1) % wifi_profiles.count;
+    wifi_retry_pending = true;
+    esp_timer_stop(reconnect_timer);
+    // Pause longer after a full round of unavailable networks.
+    uint64_t delay = wifi_profile_index == 0 ? 8000000 : 2000000;
+    ESP_ERROR_CHECK_WITHOUT_ABORT(esp_timer_start_once(reconnect_timer, delay));
+}
+
+static void switch_wifi_profile(void)
+{
+    esp_err_t err = esp_wifi_disconnect();
+    if (err == ESP_OK || err == ESP_ERR_WIFI_NOT_CONNECT) {
+        try_next_wifi_profile();
         return;
     }
-    if (gpio_get_level(TOP_BUTTON_GPIO) == 0 && gpio_get_level(SETUP_BUTTON_GPIO) != 0) {
-        restart_into_setup();
+    ESP_LOGW(TAG, "Couldn't leave saved network %u: %s", wifi_profile_index + 1, esp_err_to_name(err));
+    esp_timer_stop(connect_timeout_timer);
+    ESP_ERROR_CHECK_WITHOUT_ABORT(esp_timer_start_once(connect_timeout_timer, 1000000));
+}
+
+static void connect_wifi_profile(void)
+{
+    wifi_retry_pending = false;
+    const wifi_profile_t *profile = &wifi_profiles.entries[wifi_profile_index];
+    wifi_config_t config = {0};
+    memcpy(config.sta.ssid, profile->ssid, strlen(profile->ssid));
+    memcpy(config.sta.password, profile->password, strlen(profile->password));
+    config.sta.threshold.authmode = profile->password[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+    ESP_LOGI(TAG, "Trying saved Wi-Fi network %u of %u", wifi_profile_index + 1, wifi_profiles.count);
+    if (atomic_load(&turn_state) == TURN_IDLE) {
+        char detail[96];
+        snprintf(detail, sizeof(detail), "Trying saved network %u of %u.\nTurn on your hotspot or open Wi-Fi setup.",
+                 wifi_profile_index + 1, wifi_profiles.count);
+        board_ui_show(BOARD_UI_CONNECTING, detail);
     }
-    esp_timer_start_once(setup_fallback_timer, 2000000);
+    esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, &config);
+    if (err == ESP_OK) {
+        err = esp_wifi_connect();
+    }
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Couldn't connect to saved network %u: %s", wifi_profile_index + 1, esp_err_to_name(err));
+        switch_wifi_profile();
+        return;
+    }
+    esp_timer_stop(connect_timeout_timer);
+    ESP_ERROR_CHECK_WITHOUT_ABORT(esp_timer_start_once(connect_timeout_timer, WIFI_CONNECT_TIMEOUT_US));
 }
 
 static void network_event(void *context, esp_event_base_t base, int32_t id, void *data)
 {
     (void)context;
-    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
-        retry_wifi(NULL);
-    } else if (atomic_load(&turn_state) == TURN_STANDBY) {
+    if (atomic_load(&turn_state) == TURN_STANDBY) {
         return;
+    }
+    if ((base == WIFI_EVENT && id == WIFI_EVENT_STA_START) ||
+        (base == FROG_NETWORK_EVENT && id == NETWORK_RETRY && wifi_retry_pending)) {
+        if (!connected()) {
+            connect_wifi_profile();
+        }
+    } else if (base == FROG_NETWORK_EVENT && id == NETWORK_TIMEOUT) {
+        if (!connected() && !wifi_retry_pending) {
+            ESP_LOGW(TAG, "Saved network %u timed out", wifi_profile_index + 1);
+            switch_wifi_profile();
+        }
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         const wifi_event_sta_disconnected_t *event = data;
+        const char *ssid = wifi_profiles.entries[wifi_profile_index].ssid;
+        // A timeout can leave a disconnect event queued for the previous profile.
+        if (wifi_retry_pending || (event->ssid_len != 0 &&
+            (event->ssid_len != strlen(ssid) || memcmp(event->ssid, ssid, event->ssid_len) != 0))) {
+            return;
+        }
         ESP_LOGI(TAG, "Wi-Fi disconnected (reason %u)", (unsigned)event->reason);
         xEventGroupClearBits(device_events, CONNECTED);
         if (atomic_load(&turn_state) == TURN_IDLE) {
-            board_ui_show(BOARD_UI_CONNECTING, NULL);
+            board_ui_show(BOARD_UI_CONNECTING, "Trying another saved network.");
         }
-        esp_timer_start_once(reconnect_timer, 2000000);
-        esp_timer_start_once(setup_fallback_timer, WIFI_SETUP_TIMEOUT_US);
+        try_next_wifi_profile();
+    } else if (base == IP_EVENT && id == IP_EVENT_STA_LOST_IP) {
+        esp_netif_ip_info_t ip;
+        if (wifi_retry_pending || esp_netif_get_ip_info(wifi_netif, &ip) != ESP_OK || ip.ip.addr != 0) {
+            return;
+        }
+        xEventGroupClearBits(device_events, CONNECTED);
+        switch_wifi_profile();
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
+        wifi_ap_record_t ap;
+        esp_netif_ip_info_t ip;
+        const char *ssid = wifi_profiles.entries[wifi_profile_index].ssid;
+        if (wifi_retry_pending || esp_netif_get_ip_info(wifi_netif, &ip) != ESP_OK || ip.ip.addr == 0 ||
+            esp_wifi_sta_get_ap_info(&ap) != ESP_OK ||
+            strnlen((const char *)ap.ssid, sizeof(ap.ssid)) != strlen(ssid) ||
+            memcmp(ap.ssid, ssid, strlen(ssid)) != 0) {
+            return;
+        }
         xEventGroupSetBits(device_events, CONNECTED);
-        esp_timer_stop(setup_fallback_timer);
+        esp_timer_stop(reconnect_timer);
+        esp_timer_stop(connect_timeout_timer);
         esp_err_t err = esp_netif_sntp_start();
         if (err != ESP_OK) {
             ESP_LOGW(TAG, "Clock synchronization start failed: %s", esp_err_to_name(err));
@@ -1033,7 +1113,8 @@ static void start_wifi(void)
 {
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
-    ESP_ERROR_CHECK(esp_netif_create_default_wifi_sta() != NULL ? ESP_OK : ESP_FAIL);
+    wifi_netif = esp_netif_create_default_wifi_sta();
+    ESP_ERROR_CHECK(wifi_netif != NULL ? ESP_OK : ESP_FAIL);
     esp_sntp_config_t config = ESP_NETIF_SNTP_DEFAULT_CONFIG("time.cloudflare.com");
     config.start = false;
     config.wait_for_sync = false;
@@ -1042,81 +1123,17 @@ static void start_wifi(void)
     ESP_ERROR_CHECK(esp_wifi_init(&init_config));
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, network_event, NULL));
-    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, network_event, NULL));
-    const esp_timer_create_args_t timer_args = {.callback = retry_wifi, .name = "wifi_retry"};
-    ESP_ERROR_CHECK(esp_timer_create(&timer_args, &reconnect_timer));
-    const esp_timer_create_args_t setup_timer_args = {
-        .callback = wifi_setup_timeout, .name = "wifi_setup_timeout",
+    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, ESP_EVENT_ANY_ID, network_event, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_register(FROG_NETWORK_EVENT, ESP_EVENT_ANY_ID, network_event, NULL));
+    const esp_timer_create_args_t retry_args = {.callback = retry_wifi, .name = "wifi_retry"};
+    ESP_ERROR_CHECK(esp_timer_create(&retry_args, &reconnect_timer));
+    const esp_timer_create_args_t timeout_args = {
+        .callback = wifi_connect_timeout, .name = "wifi_connect_timeout",
     };
-    ESP_ERROR_CHECK(esp_timer_create(&setup_timer_args, &setup_fallback_timer));
-
-    wifi_config_t wifi_config = {0};
-    memcpy(wifi_config.sta.ssid, settings.ssid, strlen(settings.ssid));
-    memcpy(wifi_config.sta.password, settings.password, strlen(settings.password));
-    wifi_config.sta.threshold.authmode = settings.password[0] != '\0' ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+    ESP_ERROR_CHECK(esp_timer_create(&timeout_args, &connect_timeout_timer));
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
-    esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, &wifi_config);
-    if (err == ESP_ERR_WIFI_PASSWORD || err == ESP_ERR_INVALID_ARG) {
-        ESP_LOGW(TAG, "The Wi-Fi driver rejected the saved credentials");
-        restart_into_setup();
-        board_ui_show(BOARD_UI_ERROR, "Couldn't restart into Wi-Fi setup.");
-        return;
-    }
-    ESP_ERROR_CHECK(err);
     board_ui_show(BOARD_UI_CONNECTING, NULL);
-    ESP_ERROR_CHECK(esp_timer_start_once(setup_fallback_timer, WIFI_SETUP_TIMEOUT_US));
     ESP_ERROR_CHECK(esp_wifi_start());
-}
-
-static esp_err_t commit_settings(const wifi_settings_t *values)
-{
-    nvs_handle_t handle;
-    esp_err_t err = nvs_open(SETTINGS_NAMESPACE, NVS_READWRITE, &handle);
-    if (err != ESP_OK) {
-        return err;
-    }
-    err = nvs_set_blob(handle, "settings", values, sizeof(*values));
-    if (err == ESP_OK) {
-        err = nvs_commit(handle);
-    }
-    nvs_close(handle);
-    return err;
-}
-
-static bool valid_wifi(const wifi_settings_t *values)
-{
-    size_t ssid_length = strnlen(values->ssid, sizeof(values->ssid));
-    size_t password_length = strnlen(values->password, sizeof(values->password));
-    return ssid_length > 0 && ssid_length < sizeof(values->ssid) &&
-           (password_length == 0 ||
-            (password_length >= 8 && password_length < 64) ||
-            (password_length == 64 &&
-             strspn(values->password, "0123456789abcdefABCDEF") == 64));
-}
-
-static bool load_settings(void)
-{
-    nvs_handle_t handle;
-    esp_err_t err = nvs_open(SETTINGS_NAMESPACE, NVS_READONLY, &handle);
-    size_t size = sizeof(settings);
-    if (err == ESP_OK) {
-        err = nvs_get_blob(handle, "settings", &settings, &size);
-        nvs_close(handle);
-    }
-    return err == ESP_OK && size == sizeof(settings) && valid_wifi(&settings);
-}
-
-static esp_err_t save_network_settings(const char *ssid, const char *password)
-{
-    wifi_settings_t next = {0};
-    size_t ssid_length = strnlen(ssid, sizeof(next.ssid));
-    size_t password_length = strnlen(password, sizeof(next.password));
-    if (ssid_length >= sizeof(next.ssid) || password_length >= sizeof(next.password)) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    memcpy(next.ssid, ssid, ssid_length);
-    memcpy(next.password, password, password_length);
-    return valid_wifi(&next) ? commit_settings(&next) : ESP_ERR_INVALID_ARG;
 }
 
 void app_main(void)
@@ -1128,9 +1145,13 @@ void app_main(void)
     ESP_ERROR_CHECK(device_events != NULL ? ESP_OK : ESP_ERR_NO_MEM);
     ESP_ERROR_CHECK(board_ui_start_display());
     board_ui_init(atomic_load(&speaker_volume), save_speaker_volume, open_wifi_setup);
-    bool configured = load_settings();
+    esp_err_t profiles_result = wifi_profiles_load(&wifi_profiles);
+    bool configured = profiles_result == ESP_OK && wifi_profiles.count > 0;
+    if (profiles_result != ESP_OK && profiles_result != ESP_ERR_NVS_NOT_FOUND) {
+        ESP_LOGW(TAG, "Couldn't load saved Wi-Fi profiles: %s", esp_err_to_name(profiles_result));
+    }
     if (take_setup_request() || !configured) {
-        esp_err_t err = wifi_setup_start(save_network_settings);
+        esp_err_t err = wifi_setup_start();
         if (err != ESP_OK) {
             board_ui_show(BOARD_UI_ERROR, "Couldn't start the Wi-Fi setup network.");
             ESP_LOGE(TAG, "Wi-Fi setup failed: %s", esp_err_to_name(err));

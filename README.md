@@ -75,10 +75,16 @@ uvx --from 'esptool==5.6.0' esptool --chip esp32s3 --port "$PORT" \
 ## 3. Join Wi-Fi and ask a question
 
 1. While the frog shows **Wi-Fi setup**, connect it to your unlocked Mac with a USB-C data cable, or join the `Strands-Frog-…` network on your phone using the password shown on the frog. Stay on that network if your phone says there’s no internet.
-2. Open `http://frog.local/` if the setup page doesn’t open automatically. If the name doesn’t resolve, use `http://192.168.7.1/` over USB or `http://192.168.4.1/` over Wi-Fi. Pick your 2.4 GHz network, enter its password, and tap **Connect**.
-3. Wait for the pixel frog to appear alone in the center of the screen. It blinks, hops, and flicks its tongue. Hold the top button, ask “How do wood frogs survive freezing in winter?”, then release. After **Listening** and **Thinking**, the answer appears under the frog.
+2. Open `http://frog.local/` if the setup page doesn’t open automatically. If the name doesn’t resolve, use `http://192.168.7.1/` over USB or `http://192.168.4.1/` over Wi-Fi. Pick your 2.4 GHz network, enter its password, and tap **Save network**. You can add another network before leaving setup.
+3. Tap **Connect** under **Saved networks**. Wait for the pixel frog to appear alone in the center of the screen. It blinks, hops, and flicks its tongue. Hold the top button, ask “How do wood frogs survive freezing in winter?”, then release. After **Listening** and **Thinking**, the answer appears under the frog.
 
 If the frog returns to setup, use the password currently shown on the gadget and check the network credentials. To change networks, tap the lower button, swipe left twice to **Wi-Fi setup**, then tap **Open setup**. You can also hold the lower button for three seconds and release.
+
+The Frog remembers up to five networks across restarts and deep sleep. Your existing Wi-Fi becomes the first saved network when you update this firmware. New networks are added as backups. In **Saved networks**, choose **Use first** to change the preferred network or **Forget** to remove one. Updating the password for the same network keeps its place in the list.
+
+On wake, the Frog tries the preferred network, then the backups if a connection fails. It keeps retrying saved networks while awake, so you can enable your hotspot after waking it. Once connected, it stays on that network until the connection drops or you put it to sleep.
+
+To add an iPhone hotspot, turn on **Allow Others to Join** and **Maximize Compatibility** in **Settings → Personal Hotspot**, and keep that screen open while the Frog joins. Use the setup page from a Mac over USB or a second device. If you use the same iPhone for setup, manually save its hotspot name and password, tap **Connect**, then leave the Frog’s setup Wi-Fi and enable Personal Hotspot. [Apple hotspot guidance](https://support.apple.com/en-us/119837)
 
 | Control | Action |
 | --- | --- |
