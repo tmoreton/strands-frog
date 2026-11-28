@@ -14,7 +14,7 @@
 #include "lvgl.h"
 
 #define LCD_BUFFER_LINES 8
-#define AUDIO_FRAME_MS 35
+#define AUDIO_FRAME_MS 50
 #define AUDIO_OPEN_LEVEL 12
 #define AUDIO_CLOSE_LEVEL 7
 #define MAX_LISTEN_LIFT 12
@@ -30,6 +30,8 @@
 #define HOME_TAP_SLOP_PX 18
 #define HOME_TAP_MS 400
 #define BATTERY_UNAVAILABLE 101
+#define AWAKE_BRIGHTNESS 50
+#define DIMMED_BRIGHTNESS 15
 
 static const char *TAG = "board_ui";
 
@@ -127,7 +129,10 @@ static const state_style_t styles[] = {
 };
 
 static esp_lcd_panel_handle_t display_panel;
+static lv_display_t *board_display;
 static bool display_sleeping;
+static bool display_dimmed;
+static lv_indev_read_cb_t original_touch_read;
 static lv_obj_t *frog;
 static lv_obj_t *frog_accessory;
 static lv_obj_t *frog_orbit_star_image;
@@ -220,6 +225,60 @@ static void round_panel_area(lv_area_t *area, void *user_data)
     area->y2 |= 1;
 }
 
+static void set_display_dimmed(bool dimmed)
+{
+    if (dimmed == display_dimmed) {
+        return;
+    }
+    esp_err_t err = bsp_display_brightness_set(dimmed ? DIMMED_BRIGHTNESS : AWAKE_BRIGHTNESS);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Couldn't set display brightness: %s", esp_err_to_name(err));
+        return;
+    }
+    display_dimmed = dimmed;
+}
+
+static void read_touch_with_activity(lv_indev_t *indev, lv_indev_data_t *data)
+{
+    original_touch_read(indev, data);
+    if (data->state == LV_INDEV_STATE_PRESSED) {
+        set_display_dimmed(false);
+    }
+}
+
+void board_ui_note_activity(void)
+{
+    if (bsp_display_lock(250) != ESP_OK) {
+        return;
+    }
+    if (board_display != NULL) {
+        lv_display_trigger_activity(board_display);
+        set_display_dimmed(false);
+    }
+    bsp_display_unlock();
+}
+
+uint32_t board_ui_inactive_ms(void)
+{
+    if (bsp_display_lock(250) != ESP_OK) {
+        return 0;
+    }
+    uint32_t inactive = board_display == NULL ? 0 : lv_display_get_inactive_time(board_display);
+    bsp_display_unlock();
+    return inactive;
+}
+
+void board_ui_set_dimmed(bool dimmed)
+{
+    if (bsp_display_lock(250) != ESP_OK) {
+        return;
+    }
+    if (board_display != NULL) {
+        set_display_dimmed(dimmed);
+    }
+    bsp_display_unlock();
+}
+
 esp_err_t board_ui_start_display(void)
 {
     const esp_lv_adapter_config_t adapter = ESP_LV_ADAPTER_DEFAULT_CONFIG();
@@ -248,6 +307,7 @@ esp_err_t board_ui_start_display(void)
     };
     lv_display_t *display = esp_lv_adapter_register_display(&display_config);
     ESP_RETURN_ON_FALSE(display, ESP_FAIL, TAG, "Register LCD display");
+    board_display = display;
     const lv_draw_buf_t *buffer = lv_display_get_buf_active(display);
     ESP_RETURN_ON_FALSE(buffer && esp_ptr_dma_capable(buffer->data), ESP_ERR_NOT_SUPPORTED,
                         TAG, "LCD draw buffer is not SPI DMA capable");
@@ -260,8 +320,12 @@ esp_err_t board_ui_start_display(void)
     esp_lcd_touch_handle_t touch;
     ESP_RETURN_ON_ERROR(bsp_touch_new(&touch_orientation, &touch), TAG, "Initialize LCD touch");
     const esp_lv_adapter_touch_config_t touch_config = ESP_LV_ADAPTER_TOUCH_DEFAULT_CONFIG(display, touch);
-    ESP_RETURN_ON_FALSE(esp_lv_adapter_register_touch(&touch_config), ESP_FAIL, TAG, "Register LCD touch");
-    ESP_RETURN_ON_ERROR(bsp_display_brightness_init(), TAG, "Initialize LCD brightness");
+    lv_indev_t *touch_input = esp_lv_adapter_register_touch(&touch_config);
+    ESP_RETURN_ON_FALSE(touch_input, ESP_FAIL, TAG, "Register LCD touch");
+    original_touch_read = lv_indev_get_read_cb(touch_input);
+    ESP_RETURN_ON_FALSE(original_touch_read, ESP_FAIL, TAG, "Read LCD touch callback");
+    lv_indev_set_read_cb(touch_input, read_touch_with_activity);
+    ESP_RETURN_ON_ERROR(bsp_display_brightness_set(AWAKE_BRIGHTNESS), TAG, "Initialize LCD brightness");
     ESP_RETURN_ON_ERROR(esp_lv_adapter_start(), TAG, "Start LVGL adapter");
     ESP_LOGI(TAG, "LCD DMA buffer ready (%d lines)", LCD_BUFFER_LINES);
     return ESP_OK;

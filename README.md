@@ -82,7 +82,7 @@ If the frog returns to setup, use the password currently shown on the gadget and
 
 The Frog remembers up to five networks across restarts and deep sleep. Your existing Wi-Fi becomes the first saved network when you update this firmware. New networks are added as backups. In **Saved networks**, choose **Use first** to change the preferred network or **Forget** to remove one. Updating the password for the same network keeps its place in the list.
 
-On wake, the Frog tries the preferred network, then the backups if a connection fails. It keeps retrying saved networks while awake, so you can enable your hotspot after waking it. Once connected, it stays on that network until the connection drops or you put it to sleep.
+On wake, the Frog tries the preferred network, then the backups if a connection fails. It keeps retrying saved networks while awake, so you can enable your hotspot after waking it. After each unsuccessful round, the pause grows from 8 to 16 to 32 seconds, then stays at one minute until a connection succeeds. Once connected, it stays on that network until the connection drops or you put it to sleep.
 
 To add an iPhone hotspot, turn on **Allow Others to Join** and **Maximize Compatibility** in **Settings → Personal Hotspot**, and keep that screen open while the Frog joins. Use the setup page from a Mac over USB or a second device. If you use the same iPhone for setup, manually save its hotspot name and password, tap **Connect**, then leave the Frog’s setup Wi-Fi and enable Personal Hotspot. [Apple hotspot guidance](https://support.apple.com/en-us/119837)
 
@@ -98,6 +98,8 @@ To add an iPhone hotspot, turn on **Allow Others to Join** and **Maximize Compat
 | Tap either button with the screen off | Wake the screen. After deep sleep, wait for Wi-Fi to reconnect. |
 
 Settings opens on **Battery**, which shows the charge percentage in large type. Swipe left for **Volume**, then swipe left again for **Wi-Fi setup**. Swipe right to go back one page. In **Volume**, choose 0%, 30%, 55%, or 80%. At 0%, the reply appears on screen and ElevenLabs is skipped.
+
+The display starts at 50% brightness and dims to 15% after 30 seconds without touch or button input. A touch or button restores brightness and performs its usual action. On battery power, the Frog enters deep sleep after two idle minutes. Recording, processing, and playback keep it awake. USB power keeps it awake for setup and development. The processor scales between 80 and 240 MHz, and audio clocks stop between uses.
 
 ## Long transcription
 

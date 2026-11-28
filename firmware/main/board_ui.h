@@ -2,6 +2,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #include "esp_err.h"
 
@@ -24,6 +25,11 @@ void board_ui_set_speaking(bool speaking);
 void board_ui_set_audio_level(unsigned level);
 // Values above 100 hide the battery indicator.
 void board_ui_set_battery(unsigned percent, bool charging);
+// Call from a task without holding the display lock.
+void board_ui_note_activity(void);
+// Returns zero if the display is unavailable or its lock cannot be acquired.
+uint32_t board_ui_inactive_ms(void);
+void board_ui_set_dimmed(bool dimmed);
 // Call from the button task without holding the LVGL lock.
 bool board_ui_set_sleeping(bool sleeping);
 // Enter controller standby after blanking the screen, before ESP32 deep sleep.

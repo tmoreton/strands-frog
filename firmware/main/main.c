@@ -12,11 +12,13 @@
 #include "driver/i2c_master.h"
 #include "driver/i2s_std.h"
 #include "driver/rtc_io.h"
+#include "driver/temperature_sensor.h"
 #include "esp_event.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_netif_sntp.h"
+#include "esp_pm.h"
 #include "esp_sleep.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -49,6 +51,10 @@
 #define LOWER_TAP_MS 350
 #define SETUP_HOLD_MS 3000
 #define BATTERY_POLL_MS 5000
+#define POWER_POLL_MS 1000
+#define DIM_AFTER_MS 30000
+#define SLEEP_AFTER_MS 120000
+#define TEMPERATURE_POLL_MS 30000
 #define WIFI_CONNECT_TIMEOUT_US 15000000
 #define AXP2101_ADDRESS 0x34
 #define SECONDS_PER_DAY 86400
@@ -118,6 +124,7 @@ static esp_netif_t *wifi_netif;
 // Network events serialize profile selection and Wi-Fi driver calls.
 static unsigned wifi_profile_index;
 static bool wifi_retry_pending;
+static unsigned wifi_retry_delay_seconds = 8;
 static EventGroupHandle_t device_events;
 static esp_timer_handle_t reconnect_timer;
 static esp_timer_handle_t connect_timeout_timer;
@@ -128,6 +135,7 @@ static esp_codec_dev_handle_t microphone;
 static esp_codec_dev_handle_t speaker;
 static uint64_t clock_floor;
 static uint64_t saved_clock_floor;
+static temperature_sensor_handle_t temperature_sensor;
 
 static bool start_long_recording(void);
 static void stop_long_recording(void);
@@ -140,6 +148,22 @@ static bool long_recording_active(int state)
 static bool connected(void)
 {
     return (xEventGroupGetBits(device_events) & CONNECTED) != 0;
+}
+
+static void configure_power_saving(void)
+{
+    const esp_pm_config_t config = {
+        .max_freq_mhz = 240,
+        .min_freq_mhz = 80,
+        .light_sleep_enable = false,
+    };
+    ESP_ERROR_CHECK(esp_pm_configure(&config));
+    ESP_LOGI(TAG, "CPU power saving enabled (80-240 MHz)");
+    const temperature_sensor_config_t sensor_config = TEMPERATURE_SENSOR_CONFIG_DEFAULT(20, 100);
+    esp_err_t err = temperature_sensor_install(&sensor_config, &temperature_sensor);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Chip temperature sensor unavailable: %s", esp_err_to_name(err));
+    }
 }
 
 static bool apply_clock_floor(void)
@@ -390,6 +414,38 @@ static void sleep_device(void)
     atomic_store(&turn_state, TURN_IDLE);
 }
 
+static void update_idle_power(i2c_master_dev_handle_t pmu)
+{
+    if (atomic_load(&turn_state) != TURN_IDLE) {
+        board_ui_note_activity();
+        return;
+    }
+    uint32_t inactive = board_ui_inactive_ms();
+    board_ui_set_dimmed(inactive >= DIM_AFTER_MS);
+    if (inactive < SLEEP_AFTER_MS) {
+        return;
+    }
+    uint8_t status;
+    // STATUS1[5] reports VBUS good. Charging can stop while USB is still attached.
+    if (pmu != NULL && read_pmu_register(pmu, 0x00, &status) == ESP_OK && !(status & BIT(5))) {
+        ESP_LOGI(TAG, "Automatic battery standby after %u idle seconds", (unsigned)(inactive / 1000));
+        sleep_device();
+    }
+}
+
+static void log_chip_temperature(void)
+{
+    if (temperature_sensor == NULL || temperature_sensor_enable(temperature_sensor) != ESP_OK) {
+        return;
+    }
+    float celsius;
+    esp_err_t err = temperature_sensor_get_celsius(temperature_sensor, &celsius);
+    temperature_sensor_disable(temperature_sensor);
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "ESP32 internal temperature %.1f C", (double)celsius);
+    }
+}
+
 static bool update_button(button_state_t *button, bool sample)
 {
     if (sample == button->pressed) {
@@ -495,6 +551,8 @@ static void top_button_worker(void *context)
     uint8_t restore = 0;
     TickType_t last_restore = 0;
     TickType_t last_battery = xTaskGetTickCount() - pdMS_TO_TICKS(BATTERY_POLL_MS);
+    TickType_t last_power = xTaskGetTickCount();
+    TickType_t last_temperature = last_power - pdMS_TO_TICKS(TEMPERATURE_POLL_MS);
     unsigned previous_battery = 101;
     bool was_charging = false;
 
@@ -508,6 +566,9 @@ static void top_button_worker(void *context)
         bool lower_down = lower_sample || lower.pressed;
         bool keys_released = !top_down && !lower_down;
         TickType_t now = xTaskGetTickCount();
+        if (top_changed || lower_changed) {
+            board_ui_note_activity();
+        }
 
         if (!top.pressed && restore && now - last_restore >= pdMS_TO_TICKS(500)) {
             set_power_key_guard(pmu, false, &restore);
@@ -527,6 +588,7 @@ static void top_button_worker(void *context)
             if ((wake_press || !in_long_recording) && board_ui_set_sleeping(false)) {
                 long_recording_screen_off = false;
                 consume_wake = !keys_released;
+                board_ui_note_activity();
             }
             continue;
         }
@@ -616,6 +678,15 @@ static void top_button_worker(void *context)
             poll_battery(pmu, &previous_battery, &was_charging);
             last_battery = xTaskGetTickCount();
         }
+        if (keys_released && now - last_power >= pdMS_TO_TICKS(POWER_POLL_MS)) {
+            update_idle_power(pmu);
+            last_power = xTaskGetTickCount();
+        }
+        if (keys_released && atomic_load(&turn_state) == TURN_IDLE &&
+            now - last_temperature >= pdMS_TO_TICKS(TEMPERATURE_POLL_MS)) {
+            log_chip_temperature();
+            last_temperature = xTaskGetTickCount();
+        }
     }
 }
 
@@ -665,6 +736,8 @@ static void start_top_button(void)
     }
 }
 
+static int open_audio_codec(esp_codec_dev_handle_t codec);
+
 static void init_audio(void)
 {
     // Allocate DMA at boot in the shared stereo format so opening either codec doesn't
@@ -687,15 +760,43 @@ static void init_audio(void)
         return;
     }
     microphone = bsp_audio_codec_microphone_init();
-    if (microphone != NULL) {
-        esp_codec_dev_set_in_gain(microphone, 24.0f);
-        ESP_LOGI(TAG, "Microphone ready");
-    }
     speaker = bsp_audio_codec_speaker_init();
+    int mic_result = ESP_CODEC_DEV_NOT_FOUND;
+    if (microphone != NULL) {
+        mic_result = esp_codec_dev_set_in_gain(microphone, 24.0f);
+        if (mic_result == ESP_CODEC_DEV_OK) {
+            mic_result = open_audio_codec(microphone);
+        }
+    }
+    int speaker_result = ESP_CODEC_DEV_NOT_FOUND;
     if (speaker != NULL) {
-        ESP_LOGI(TAG, "Speaker ready");
-    } else {
-        ESP_LOGW(TAG, "Speaker initialization failed");
+        // Prime the shared DMA format silently. Playback sets its requested volume.
+        speaker_result = esp_codec_dev_set_out_vol(speaker, 0);
+        if (speaker_result == ESP_CODEC_DEV_OK) {
+            speaker_result = open_audio_codec(speaker);
+        }
+    }
+
+    // The BSP starts both lanes eagerly. Opening first makes close effective,
+    // including partially failed opens. Close TX before RX for shared clocks.
+    if (speaker != NULL) {
+        esp_codec_dev_close(speaker);
+    }
+    if (microphone != NULL) {
+        esp_codec_dev_close(microphone);
+    }
+    if (mic_result != ESP_CODEC_DEV_OK) {
+        ESP_LOGE(TAG, "Microphone initialization failed (%d)", mic_result);
+        esp_codec_dev_delete(microphone);
+        microphone = NULL;
+    }
+    if (speaker_result != ESP_CODEC_DEV_OK) {
+        ESP_LOGW(TAG, "Speaker initialization failed (%d)", speaker_result);
+        esp_codec_dev_delete(speaker);
+        speaker = NULL;
+    }
+    if (microphone != NULL && speaker != NULL) {
+        ESP_LOGI(TAG, "Audio DMA reserved; microphone and speaker idle");
     }
 }
 
@@ -1003,8 +1104,12 @@ static void try_next_wifi_profile(void)
     wifi_profile_index = (wifi_profile_index + 1) % wifi_profiles.count;
     wifi_retry_pending = true;
     esp_timer_stop(reconnect_timer);
-    // Pause longer after a full round of unavailable networks.
-    uint64_t delay = wifi_profile_index == 0 ? 8000000 : 2000000;
+    uint64_t delay = 2000000;
+    if (wifi_profile_index == 0) {
+        // Keep initial fallback quick, then reduce repeated offline scans.
+        delay = (uint64_t)wifi_retry_delay_seconds * 1000000;
+        wifi_retry_delay_seconds = wifi_retry_delay_seconds < 30 ? wifi_retry_delay_seconds * 2 : 60;
+    }
     ESP_ERROR_CHECK_WITHOUT_ABORT(esp_timer_start_once(reconnect_timer, delay));
 }
 
@@ -1096,6 +1201,7 @@ static void network_event(void *context, esp_event_base_t base, int32_t id, void
             return;
         }
         xEventGroupSetBits(device_events, CONNECTED);
+        wifi_retry_delay_seconds = 8;
         esp_timer_stop(reconnect_timer);
         esp_timer_stop(connect_timeout_timer);
         esp_err_t err = esp_netif_sntp_start();
@@ -1138,6 +1244,7 @@ static void start_wifi(void)
 
 void app_main(void)
 {
+    configure_power_saving();
     ESP_ERROR_CHECK(nvs_flash_init());
     load_speaker_volume();
 
