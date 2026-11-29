@@ -27,6 +27,7 @@
 #define STAR_ORBIT_RADIUS_X 110
 #define STAR_ORBIT_RADIUS_Y 58
 #define HOME_SWIPE_PX 54
+#define HOME_FEED_SWIPE_PX 44
 #define HOME_TAP_SLOP_PX 18
 #define HOME_TAP_MS 400
 #define BATTERY_UNAVAILABLE 101
@@ -190,6 +191,7 @@ static struct {
     uint32_t started_at;
     bool active;
     bool moved;
+    unsigned number;
 } home_touch;
 
 typedef enum {
@@ -596,7 +598,7 @@ static void cycle_frog_theme(int direction)
 static void on_home_touch(lv_event_t *event)
 {
     lv_event_code_t code = lv_event_get_code(event);
-    if (code == LV_EVENT_PRESS_LOST || panel_view != PANEL_HOME || active_state != BOARD_UI_READY) {
+    if (panel_view != PANEL_HOME || active_state != BOARD_UI_READY) {
         home_touch.active = false;
         return;
     }
@@ -612,6 +614,7 @@ static void on_home_touch(lv_event_t *event)
         home_touch.started_at = lv_tick_get();
         home_touch.active = true;
         home_touch.moved = false;
+        ++home_touch.number;
         return;
     }
     if (!home_touch.active) {
@@ -621,14 +624,28 @@ static void on_home_touch(lv_event_t *event)
     int32_t dx = point.x - home_touch.origin.x;
     int32_t dy = point.y - home_touch.origin.y;
     home_touch.moved |= LV_ABS(dx) > HOME_TAP_SLOP_PX || LV_ABS(dy) > HOME_TAP_SLOP_PX;
-    if (code == LV_EVENT_RELEASED) {
+    if (code == LV_EVENT_PRESS_LOST) {
+        ESP_LOGI(TAG, "Home gesture %u lost dx=%ld dy=%ld", home_touch.number, (long)dx, (long)dy);
         home_touch.active = false;
-        if (LV_ABS(dx) >= HOME_SWIPE_PX && LV_ABS(dx) > LV_ABS(dy)) {
-            cycle_frog_theme(dx < 0 ? 1 : -1);
-        } else if (dy <= -HOME_SWIPE_PX && LV_ABS(dy) > LV_ABS(dx)) {
+        return;
+    }
+    // Commit before lift-off so a lost or noisy final touch sample cannot erase a swipe.
+    if (dy <= -HOME_FEED_SWIPE_PX && 2 * LV_ABS(dy) >= 3 * LV_ABS(dx)) {
+        home_touch.active = false;
+        if (active_motion != &feed_motion) {
             cancel_star_orbit();
             animate_frog(&feed_motion, frog_y);
-        } else if (!home_touch.moved && lv_tick_elaps(home_touch.started_at) < HOME_TAP_MS) {
+        }
+        ESP_LOGI(TAG, "Home gesture %u feed dx=%ld dy=%ld", home_touch.number, (long)dx, (long)dy);
+        return;
+    }
+    if (code == LV_EVENT_RELEASED) {
+        home_touch.active = false;
+        ESP_LOGI(TAG, "Home gesture %u released dx=%ld dy=%ld", home_touch.number, (long)dx, (long)dy);
+        if (LV_ABS(dx) >= HOME_SWIPE_PX && LV_ABS(dx) > LV_ABS(dy)) {
+            cycle_frog_theme(dx < 0 ? 1 : -1);
+        } else if (!home_touch.moved && lv_tick_elaps(home_touch.started_at) < HOME_TAP_MS &&
+                   active_motion != &feed_motion) {
             animate_frog(&tap_motion, frog_y);
             if (frog_theme == FROG_THEME_ASTRONAUT) {
                 start_star_orbit();
@@ -1056,7 +1073,7 @@ void board_ui_init(unsigned volume, esp_err_t (*save_volume)(unsigned), esp_err_
     lv_obj_set_style_bg_color(screen, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
     lv_obj_remove_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_flag(screen, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(screen, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK);
     lv_obj_add_event_cb(screen, on_home_touch, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(screen, on_home_touch, LV_EVENT_PRESSING, NULL);
     lv_obj_add_event_cb(screen, on_home_touch, LV_EVENT_RELEASED, NULL);

@@ -1,5 +1,6 @@
 #include "voice_client.h"
 
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -10,6 +11,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "lwip/sockets.h"
 #include "mbedtls/base64.h"
 #include "pet_memory.h"
 
@@ -139,6 +141,7 @@ static cJSON *read_voice_reply(esp_http_client_handle_t client, int64_t length, 
 static void post_audio(const uint8_t *wav, size_t wav_bytes, bool want_speech,
                        bool transcribe_only, const char *memory, voice_response_t *response)
 {
+    int64_t request_started = esp_timer_get_time();
     const esp_http_client_config_t config = {
         .url = STRANDS_CLOUD_URL,
         .method = HTTP_METHOD_POST,
@@ -188,6 +191,12 @@ static void post_audio(const uint8_t *wav, size_t wav_bytes, bool want_speech,
     err = esp_http_client_open(client, (int)wav_bytes);
     if (err != ESP_OK) {
         goto failed;
+    }
+    // Send each bounded TLS write without waiting for Nagle's small-packet batching.
+    int socket = esp_http_client_get_socket(client);
+    const int no_delay = 1;
+    if (setsockopt(socket, IPPROTO_TCP, TCP_NODELAY, &no_delay, sizeof(no_delay)) != 0) {
+        ESP_LOGW(TAG, "TCP_NODELAY unavailable (errno %d)", errno);
     }
     stage = "WAV upload";
     int64_t upload_started = esp_timer_get_time();
@@ -252,6 +261,8 @@ static void post_audio(const uint8_t *wav, size_t wav_bytes, bool want_speech,
         err = ESP_ERR_INVALID_RESPONSE;
         goto failed;
     }
+    ESP_LOGI(TAG, "Reply metadata ready in %lld ms",
+             (long long)((esp_timer_get_time() - request_started) / 1000));
     if (want_speech && response->speech_bytes != 0) {
         response->stream = client;
     } else {

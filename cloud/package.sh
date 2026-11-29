@@ -15,9 +15,12 @@ uv pip install --target "$build_dir/stage" --python-version 3.12 \
     --requirement "$cloud_dir/requirements.txt"
 
 cp -- "$cloud_dir/handler.py" "$cloud_dir/voice_support.py" "$build_dir/stage/"
+# Ship Python 3.12 bytecode so cold starts can skip compiling dependency sources.
+uv run --no-project --python 3.12 python -m compileall -q \
+    --invalidation-mode checked-hash -d /var/task "$build_dir/stage"
 (
     cd -- "$build_dir/stage"
-    zip -q -r "$build_dir/function.zip" . -x '*/__pycache__/*' '*.pyc'
+    zip -q -r "$build_dir/function.zip" .
 )
 mv -- "$build_dir/function.zip" "$output"
 printf 'Built %s\n' "$output"

@@ -37,6 +37,7 @@ TTS_TIMEOUT = 6
 MAX_ENCODED_VOICE_BODY = 4 * ((MAX_VOICE_BODY_BYTES + 2) // 3)
 MAX_ENCODED_MEMORY = 4 * ((MAX_MEMORY_BYTES + 2) // 3)
 LOGGER = logging.getLogger(__name__)
+LOGGER.setLevel(logging.INFO)
 
 
 @dataclass(frozen=True)
@@ -123,11 +124,14 @@ def handle_request(
         LOGGER.warning("Voice setup failed (%s)", type(error).__name__)
         return json_response(503, {"error": "Voice is unavailable"})
 
+    started = time.monotonic()
     try:
         transcript = services.transcribe(audio).translate(DISPLAY_CONTROL_CHARS).strip()[:MAX_MESSAGE_CHARS]
     except Exception as error:
         LOGGER.warning("Transcription failed (%s)", type(error).__name__)
         return json_response(502, {"error": "Transcription unavailable. Try again."})
+    finally:
+        LOGGER.info("Voice stage=stt elapsed_ms=%d", round((time.monotonic() - started) * 1000))
     if not transcript:
         return json_response(422, {"error": "No speech detected. Try again."})
     if transcribe_only:
@@ -144,6 +148,7 @@ def handle_request(
     else:
         if services.answer is None:
             return json_response(503, {"error": "Voice is unavailable"})
+        started = time.monotonic()
         try:
             output = services.answer(transcript, memory)
             reply, memory_update = parse_answer(output, memory is not None)
@@ -152,18 +157,23 @@ def handle_request(
         except Exception as error:
             LOGGER.warning("Chat failed (%s)", type(error).__name__)
             return json_response(502, {"error": "Agent unavailable. Try again."})
+        finally:
+            LOGGER.info("Voice stage=chat elapsed_ms=%d", round((time.monotonic() - started) * 1000))
     if not reply:
         return json_response(502, {"error": "Agent returned no text"})
 
     pcm = b""
     tts_enabled = headers.get("x-strands-tts", "").strip().lower() != "off"
     if tts_enabled and services.synthesize is not None and deadline - time.monotonic() > TTS_TIMEOUT + 1:
+        started = time.monotonic()
         try:
             speech = services.synthesize(reply)
             if isinstance(speech, bytes) and 0 < len(speech) <= MAX_SPEECH_BYTES and len(speech) % 2 == 0:
                 pcm = speech
         except Exception as error:
             LOGGER.warning("Speech synthesis failed (%s)", type(error).__name__)
+        finally:
+            LOGGER.info("Voice stage=tts elapsed_ms=%d", round((time.monotonic() - started) * 1000))
     return voice_response(reply, transcript, pcm, memory_update)
 
 

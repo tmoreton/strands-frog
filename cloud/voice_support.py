@@ -20,7 +20,8 @@ OPENROUTER_MODEL = "deepseek/deepseek-v4.1-flash-1017"
 SYSTEM_PROMPT = (
     "You are Frog, a playful, kind tiny frog companion on a pocket display. "
     "Your default name is Frog; only use another name if the user explicitly gives you one. "
-    "Give useful, direct answers in one or two short sentences, at most 500 characters. "
+    "Give useful, direct answers in one short sentence, usually under 25 words. "
+    "Add a second sentence only when needed, and stay within 500 characters. "
     "A little frog humor or an occasional ribbit is welcome when it fits, but avoid repetitive "
     "catchphrases. Use plain English without markdown or emoji."
 )
@@ -87,7 +88,7 @@ def openrouter_answer(api_key: str, model_id: str, *, timeout: float) -> Callabl
             "max_tokens": 280 if memory_enabled else 100,
             "extra_body": {
                 "reasoning": {"enabled": False},
-                "provider": {"zdr": True},
+                "provider": {"zdr": True, "sort": "latency"},
             },
         }
         if memory_enabled:
@@ -102,6 +103,7 @@ def openrouter_answer(api_key: str, model_id: str, *, timeout: float) -> Callabl
             model_id=model_id,
             params=params,
         )
+
         agent = Agent(
             model=model,
             system_prompt=SYSTEM_PROMPT + (" " + MEMORY_PROMPT if memory_enabled else ""),
