@@ -67,15 +67,16 @@ Resources:
     Type: AWS::Lambda::Function
     Metadata:
       com.aws.cloudformation.Context:
-        why: Transcribe the clip, run Strands, and synthesize the reply in one device request.
+        why: Transcribe the clip, run the pinned Rust Strands harness, and synthesize the reply in one device request.
         must:
           - Validate the device bearer token before calling OpenRouter.
           - Keep the function timeout below the HTTP integration timeout.
+          - Use provided.al2023 with a Linux ARM64 ZIP containing an executable bootstrap at the archive root.
     Properties:
-      Runtime: python3.12
+      Runtime: provided.al2023
       Architectures:
         - arm64
-      Handler: handler.lambda_handler
+      Handler: bootstrap
       MemorySize: 1769
       Timeout: 28
       Role: !GetAtt VoiceRole.Arn
