@@ -8,7 +8,8 @@
 #define CONVERSATION_WIRE_BYTES 2048
 #define CONVERSATION_IDLE_US (5 * 60 * 1000000LL)
 
-// Boot RAM only, used by the single voice worker. Reset releases cached pairs.
+// Boot RAM only. The voice worker serializes normal access. An idle sleep owner
+// may reset after excluding new turns. Reset releases cached pairs.
 void conversation_reset(void);
 
 // Keep UTF-8-safe prefixes of the returned transcript and reply. Invalid or blank

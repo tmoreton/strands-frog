@@ -30,8 +30,9 @@ void board_ui_note_activity(void);
 // Returns zero if the display is unavailable or its lock cannot be acquired.
 uint32_t board_ui_inactive_ms(void);
 void board_ui_set_dimmed(bool dimmed);
-// Call from the button task without holding the LVGL lock.
-bool board_ui_set_sleeping(bool sleeping);
+// Pause rendering and blank or restore the panel from the button task, without
+// holding the LVGL lock. ESP32 sleep is controlled separately.
+bool board_ui_set_display_off(bool off);
 // Enter controller standby after blanking the screen, before ESP32 deep sleep.
 void board_ui_prepare_standby(void);
 void board_ui_toggle_settings(void);

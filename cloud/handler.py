@@ -16,18 +16,18 @@ from urllib.request import Request, urlopen
 
 from voice_support import (
     DISPLAY_CONTROL_CHARS,
-    MAX_CONVERSATION_BYTES,
     MAX_MESSAGE_CHARS,
-    MAX_MEMORY_BYTES,
     MAX_REPLY_CHARS,
     MAX_SPEECH_BYTES,
     MAX_VOICE_BODY_BYTES,
+    MISSING_CONVERSATION_REPLY,
     OPENROUTER_MODEL,
     OPENROUTER_URL,
+    asks_about_previous_chat,
+    decode_conversation_header,
+    decode_memory_header,
     openrouter_answer,
     parse_answer,
-    valid_conversation,
-    valid_memory,
     valid_voice_wav,
 )
 
@@ -37,8 +37,6 @@ STT_TIMEOUT = 8
 CHAT_TIMEOUT = 10
 TTS_TIMEOUT = 6
 MAX_ENCODED_VOICE_BODY = 4 * ((MAX_VOICE_BODY_BYTES + 2) // 3)
-MAX_ENCODED_MEMORY = 4 * ((MAX_MEMORY_BYTES + 2) // 3)
-MAX_ENCODED_CONVERSATION = 4 * ((MAX_CONVERSATION_BYTES + 2) // 3)
 LOGGER = logging.getLogger(__name__)
 LOGGER.setLevel(logging.INFO)
 
@@ -74,13 +72,6 @@ def voice_response(
         "isBase64Encoded": True,
         "body": base64.b64encode(body).decode("ascii"),
     }
-
-
-def unique_json_object(pairs: list[tuple[str, object]]) -> dict:
-    result = dict(pairs)
-    if len(result) != len(pairs):
-        raise ValueError("Duplicate conversation fields")
-    return result
 
 
 def handle_request(
@@ -122,33 +113,16 @@ def handle_request(
     conversation = []
     if not transcribe_only and "x-strands-memory" in headers:
         try:
-            encoded_memory = headers["x-strands-memory"]
-            if not isinstance(encoded_memory, str):
-                raise ValueError("Memory is invalid")
-            encoded_memory = encoded_memory.strip()
-            if len(encoded_memory) > MAX_ENCODED_MEMORY:
-                raise ValueError("Memory is too large")
-            memory = base64.b64decode(encoded_memory, validate=True).decode("utf-8")
-            if not valid_memory(memory):
-                raise ValueError("Memory is invalid")
+            memory = decode_memory_header(headers["x-strands-memory"])
         except (binascii.Error, UnicodeError, ValueError):
             return json_response(400, {"error": "Invalid conversation memory"})
     if not transcribe_only and "x-strands-conversation" in headers:
         try:
-            encoded_conversation = headers["x-strands-conversation"]
-            if not isinstance(encoded_conversation, str):
-                raise ValueError("Conversation is invalid")
-            encoded_conversation = encoded_conversation.strip()
-            if len(encoded_conversation) > MAX_ENCODED_CONVERSATION:
-                raise ValueError("Conversation is too large")
-            raw_conversation = base64.b64decode(encoded_conversation, validate=True)
-            if len(raw_conversation) > MAX_CONVERSATION_BYTES:
-                raise ValueError("Conversation is too large")
-            conversation = json.loads(raw_conversation.decode("utf-8"), object_pairs_hook=unique_json_object)
-            if not valid_conversation(conversation):
-                raise ValueError("Conversation is invalid")
+            conversation = decode_conversation_header(headers["x-strands-conversation"])
         except (binascii.Error, UnicodeError, ValueError, RecursionError):
             return json_response(400, {"error": "Invalid recent conversation"})
+    if not transcribe_only:
+        LOGGER.info("Voice context pairs=%d memory_bytes=%d", len(conversation), len((memory or "").encode("utf-8")))
     try:
         services = get_services(transcribe_only)
     except Exception as error:
@@ -173,9 +147,13 @@ def handle_request(
         r"(?:[, ]+please)?[.!?]*",
         transcript.casefold(),
     )
+    reset_conversation = bool(forget)
     if forget:
         reply = "All forgotten. Fresh lily pad, fresh start."
         memory_update = ""
+    elif not conversation and asks_about_previous_chat(transcript):
+        reply = MISSING_CONVERSATION_REPLY
+        reset_conversation = True
     else:
         if services.answer is None:
             return json_response(503, {"error": "Voice is unavailable"})
@@ -205,7 +183,7 @@ def handle_request(
             LOGGER.warning("Speech synthesis failed (%s)", type(error).__name__)
         finally:
             LOGGER.info("Voice stage=tts elapsed_ms=%d", round((time.monotonic() - started) * 1000))
-    return voice_response(reply, transcript, pcm, memory_update, reset_conversation=bool(forget))
+    return voice_response(reply, transcript, pcm, memory_update, reset_conversation=reset_conversation)
 
 
 def openrouter_audio(api_key: str, path: str, payload: dict, timeout: int, content_type: str, max_bytes: int) -> bytes:
