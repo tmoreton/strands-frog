@@ -5,7 +5,7 @@ set(frog_costumes "${CMAKE_CURRENT_SOURCE_DIR}/../assets/frog_costumes.argb8888"
 set(frog_frames_asm "${CMAKE_CURRENT_BINARY_DIR}/frog_frames.S")
 idf_component_register(
     SRCS "main.c" "voice_client.c" "long_transcript.c" "board_ui.c" "frog_sprites.c" "wifi_setup.c" "portal_dns.c"
-         "usb_setup.c" "wifi_profiles.c" "pet_memory.c" "${frog_frames_asm}"
+         "usb_setup.c" "wifi_profiles.c" "pet_memory.c" "conversation.c" "${frog_frames_asm}"
     INCLUDE_DIRS "."
     EMBED_TXTFILES "wifi_setup.html"
     EMBED_FILES "../assets/strands-frog.svg"

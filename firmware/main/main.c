@@ -8,6 +8,7 @@
 
 #include "board_ui.h"
 #include "bsp/esp-bsp.h"
+#include "conversation.h"
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
 #include "driver/i2s_std.h"
@@ -1059,11 +1060,14 @@ static void voice_worker(void *context)
         free(wav);
 
         bool ok = response.reply != NULL;
+        if (ok && response.reset_conversation) {
+            conversation_reset();
+        }
         if (ok && response.memory != NULL) {
             esp_err_t err = pet_memory_save(response.memory);
             if (err != ESP_OK) {
                 ESP_LOGW(TAG, "Couldn't persist AI memory: %s", esp_err_to_name(err));
-                if (response.memory[0] == '\0') {
+                if (response.reset_conversation && response.memory[0] == '\0') {
                     ok = false;
                     problem = "Couldn't clear saved memory. Try again.";
                 }
@@ -1077,6 +1081,12 @@ static void voice_worker(void *context)
                 bool played = pcm != NULL && play_speech(pcm, frames, volume);
                 free(pcm);
                 ESP_LOGI(TAG, "DEMO SPEECH %s", played ? "OK" : "ERROR");
+            }
+            if (!response.reset_conversation) {
+                esp_err_t err = conversation_append(response.transcript, response.reply);
+                if (err != ESP_OK) {
+                    ESP_LOGW(TAG, "Couldn't keep recent conversation: %s", esp_err_to_name(err));
+                }
             }
         } else {
             if (!connected() && problem == NULL) {

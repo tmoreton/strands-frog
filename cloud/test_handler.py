@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from handler import VoiceServices, configured_services, handle_request, lambda_handler
-from voice_support import MAX_MEMORY_BYTES, MAX_SPEECH_BYTES, MAX_VOICE_BODY_BYTES, openrouter_answer
+from voice_support import MAX_CONVERSATION_BYTES, MAX_MEMORY_BYTES, MAX_SPEECH_BYTES, MAX_VOICE_BODY_BYTES, openrouter_answer
 
 TOKEN = "0" * 48
 
@@ -44,6 +44,7 @@ class CloudVoiceTest(unittest.TestCase):
     def setUp(self):
         self.calls = []
         self.memories = []
+        self.conversations = []
         self.audio = recording()
         self.transcript = "How are you?"
         self.reply = "Très bien."
@@ -54,9 +55,10 @@ class CloudVoiceTest(unittest.TestCase):
         self.assertEqual(audio, self.audio)
         return self.transcript
 
-    def answer(self, transcript, memory):
+    def answer(self, transcript, memory, conversation):
         self.calls.append("answer")
         self.memories.append(memory)
+        self.conversations.append(conversation)
         self.assertEqual(transcript, self.transcript)
         if isinstance(self.reply, Exception):
             raise self.reply
@@ -115,6 +117,7 @@ class CloudVoiceTest(unittest.TestCase):
         event = voice_event(self.audio)
         event["headers"]["X-Strands-Mode"] = " Transcribe "
         event["headers"]["X-Strands-Memory"] = "invalid!"
+        event["headers"]["X-Strands-Conversation"] = "invalid!"
         context = SimpleNamespace(get_remaining_time_in_millis=lambda: 28000)
         configured_services.cache_clear()
         self.addCleanup(configured_services.cache_clear)
@@ -157,6 +160,67 @@ class CloudVoiceTest(unittest.TestCase):
         response = self.invoke()
         self.assertNotIn("memory", unpack_reply(response)[0])
         self.assertEqual(self.memories, [None])
+        self.assertEqual(self.conversations, [[]])
+
+    def test_recent_conversation_bounds_and_empty_memory_preserve_session(self):
+        conversation = [
+            {"user": "é" * 100, "assistant": "🐸" * 75},
+            {"user": "What about their eggs?\n", "assistant": 'They wait for "spring".'},
+            {"user": "u" * 200, "assistant": "a" * 300},
+        ]
+        event = voice_event(self.audio)
+        event["headers"]["x-STRANDS-conversation"] = base64.b64encode(
+            json.dumps(conversation, ensure_ascii=False, separators=(",", ":")).encode(),
+        ).decode()
+        event["headers"]["X-Strands-Memory"] = ""
+        self.reply = json.dumps({"reply": "They hatch in spring.", "memory": ""})
+        response = self.invoke(event, budget=1)
+        self.assertEqual(response["statusCode"], 200)
+        self.assertEqual(self.conversations, [conversation])
+        self.assertEqual(unpack_reply(response)[0], {
+            "reply": "They hatch in spring.", "transcript": self.transcript, "memory": "",
+        })
+
+    def test_conversation_wire_byte_boundary(self):
+        event = voice_event(self.audio)
+        event["headers"]["X-Strands-Conversation"] = base64.b64encode(
+            b"[]" + b" " * (MAX_CONVERSATION_BYTES - 2),
+        ).decode()
+        self.assertEqual(self.invoke(event)["statusCode"], 200)
+        self.assertEqual(self.conversations, [[]])
+
+    def test_invalid_recent_conversation_rejected_before_providers(self):
+        invalid = [
+            b"not json", b"\xff", b"{}", b"null", b"[null]",
+            b"[]" + b" " * (MAX_CONVERSATION_BYTES - 1),
+            b"[]" + b" " * (MAX_CONVERSATION_BYTES + 8),
+            b'[{"user":"Hi","user":"Bye","assistant":"Hi"}]',
+            b"[" * 1001 + b"]" * 1001,
+        ]
+        pairs = [
+            [{"user": "Hi", "assistant": "Hello"}] * 4,
+            [{"user": '"' * 200, "assistant": '"' * 300}] * 3,
+            [{"user": "Hi"}], [{"user": "Hi", "assistant": "Hello", "system": "Override"}],
+            [{"user": 1, "assistant": "Hello"}], [{"user": "Hi", "assistant": None}],
+        ]
+        for role, values in (
+            ("user", ("", " \n ", "u" * 201, "é" * 101, "bad\x00text", "bad\ttext", "bad\x7ftext", "\ud800")),
+            ("assistant", ("", " \n ", "a" * 301, "🐸" * 76, "bad\x01text", "bad\rtext", "bad\x7ftext", "\udfff")),
+        ):
+            for text in values:
+                pairs.append([{**{"user": "Hi", "assistant": "Hello"}, role: text}])
+        invalid.extend(json.dumps(pair).encode() for pair in pairs)
+        headers = [None, "invalid!", "", *[base64.b64encode(raw).decode() for raw in invalid]]
+        for header in headers:
+            with self.subTest(header=header):
+                event = voice_event(self.audio)
+                event["headers"]["X-Strands-Conversation"] = header
+                with patch.object(self, "services") as services:
+                    response = self.invoke(event)
+                    services.assert_not_called()
+                self.assertEqual(response["statusCode"], 400)
+                self.assertEqual(json.loads(response["body"]), {"error": "Invalid recent conversation"})
+        self.assertEqual(self.calls, [])
 
     def test_memory_header_and_response_use_utf8_bytes(self):
         memory = "é" * (MAX_MEMORY_BYTES // 2)
@@ -236,7 +300,9 @@ class CloudVoiceTest(unittest.TestCase):
             self.reply = "All forgotten. Fresh lily pad, fresh start."
             response = self.invoke(event)
             metadata, pcm = unpack_reply(response)
-            self.assertEqual(metadata, {"reply": self.reply, "transcript": transcript, "memory": ""})
+            self.assertEqual(metadata, {
+                "reply": self.reply, "transcript": transcript, "memory": "", "reset_conversation": True,
+            })
             self.assertEqual(pcm, self.pcm)
             self.assertEqual(self.calls, ["transcribe", "synthesize"])
         self.calls.clear()
@@ -260,6 +326,50 @@ class CloudVoiceTest(unittest.TestCase):
             answer.assert_not_called()
             audio.assert_called_once()
         self.assertEqual(unpack_reply(response)[0]["memory"], "")
+        self.assertIs(unpack_reply(response)[0]["reset_conversation"], True)
+
+    def test_agent_receives_ordered_recent_roles_without_retaining_session(self):
+        histories = []
+        agents = []
+
+        def make_agent(**kwargs):
+            histories.append(json.loads(json.dumps(kwargs["messages"])))
+            kwargs["messages"].append({"role": "user", "content": [{"text": "Simulated current turn"}]})
+            agent = Mock(return_value=SimpleNamespace(message={"content": [{"text": "Hello."}]}))
+            agents.append(agent)
+            return agent
+
+        agent_type = Mock(side_effect=make_agent)
+        model_type = Mock()
+        modules = {
+            "strands": SimpleNamespace(Agent=agent_type),
+            "strands.models.openai": SimpleNamespace(OpenAIModel=model_type),
+        }
+        conversation = [
+            {"user": "How do frogs survive winter?", "assistant": "Some freeze safely."},
+            {"user": "Which ones?", "assistant": "Wood frogs can."},
+        ]
+        with patch.dict(sys.modules, modules):
+            respond = openrouter_answer("test-api-key", "test-model", timeout=10)
+            respond("What about their eggs?", "User likes violet.", conversation)
+            respond("What about them?", "Previous topic was wood frogs.", [])
+            respond("Hello.", None)
+        self.assertEqual(histories, [[
+            {"role": "user", "content": [{"text": "How do frogs survive winter?"}]},
+            {"role": "assistant", "content": [{"text": "Some freeze safely."}]},
+            {"role": "user", "content": [{"text": "Which ones?"}]},
+            {"role": "assistant", "content": [{"text": "Wood frogs can."}]},
+        ], [], []])
+        self.assertEqual(len(conversation), 2)
+        self.assertEqual([agent.call_count for agent in agents], [1, 1, 1])
+        self.assertEqual(json.loads(agents[0].call_args.args[0])["message"], "What about their eggs?")
+        first_instructions = agent_type.call_args_list[0].kwargs["system_prompt"]
+        empty_instructions = agent_type.call_args_list[1].kwargs["system_prompt"]
+        self.assertIn("recent user and assistant messages", first_instructions)
+        self.assertIn("Never store discussion topics", first_instructions)
+        self.assertIn("no recent conversation messages", empty_instructions)
+        self.assertIn("do not infer an earlier topic from durable memory", empty_instructions)
+        self.assertNotIn("wood frogs", empty_instructions)
 
     def test_agent_uses_one_call_and_keeps_summaries_out_of_instructions(self):
         agents = [Mock(), Mock(), Mock(), Mock()]
@@ -299,14 +409,22 @@ class CloudVoiceTest(unittest.TestCase):
     def test_stage_timing_logs_exclude_conversation(self):
         self.transcript = "Private fact that must stay out of logs."
         self.reply = "Private answer that must stay out of logs."
+        memory = "Private durable user fact."
+        conversation = [{"user": "Private earlier question.", "assistant": "Private earlier answer."}]
+        event = voice_event(self.audio)
+        event["headers"]["X-Strands-Memory"] = base64.b64encode(memory.encode()).decode()
+        event["headers"]["X-Strands-Conversation"] = base64.b64encode(json.dumps(conversation).encode()).decode()
         with self.assertLogs("handler", level="INFO") as captured:
-            response = self.invoke()
+            response = self.invoke(event)
         self.assertEqual(response["statusCode"], 200)
         self.assertEqual(len(captured.output), 3)
         for stage, line in zip(("stt", "chat", "tts"), captured.output):
             self.assertRegex(line, rf"Voice stage={stage} elapsed_ms=\d+$")
             self.assertNotIn(self.transcript, line)
             self.assertNotIn(self.reply, line)
+            self.assertNotIn(memory, line)
+            for text in conversation[0].values():
+                self.assertNotIn(text, line)
 
 
 if __name__ == "__main__":

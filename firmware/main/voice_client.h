@@ -17,6 +17,7 @@ typedef struct {
     int64_t speech_bytes;
     int status;
     bool binary;
+    bool reset_conversation;
 } voice_response_t;
 
 // Pass a zero-initialized response. Text remains valid until voice_client_close().

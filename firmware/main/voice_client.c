@@ -7,6 +7,7 @@
 
 #include "cJSON.h"
 #include "cloud_settings.h"
+#include "conversation.h"
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -138,6 +139,31 @@ static cJSON *read_voice_reply(esp_http_client_handle_t client, int64_t length, 
     return metadata;
 }
 
+static esp_err_t set_conversation_header(esp_http_client_handle_t client)
+{
+    char *json = conversation_prepare();
+    if (json == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
+    size_t length = strlen(json);
+    size_t capacity = 4 * ((length + 2) / 3) + 1;
+    unsigned char *encoded = heap_caps_malloc(capacity, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (encoded == NULL) {
+        cJSON_free(json);
+        return ESP_ERR_NO_MEM;
+    }
+    size_t encoded_bytes;
+    int result = mbedtls_base64_encode(encoded, capacity, &encoded_bytes,
+                                     (const unsigned char *)json, length);
+    cJSON_free(json);
+    esp_err_t err = ESP_FAIL;
+    if (result == 0) {
+        err = esp_http_client_set_header(client, "X-Strands-Conversation", (const char *)encoded);
+    }
+    free(encoded);
+    return err;
+}
+
 static void post_audio(const uint8_t *wav, size_t wav_bytes, bool want_speech,
                        bool transcribe_only, const char *memory, voice_response_t *response)
 {
@@ -147,6 +173,7 @@ static void post_audio(const uint8_t *wav, size_t wav_bytes, bool want_speech,
         .method = HTTP_METHOD_POST,
         .transport_type = HTTP_TRANSPORT_OVER_SSL,
         .timeout_ms = UPLOAD_TIMEOUT_MS,
+        .buffer_size_tx = transcribe_only ? 0 : 4096,
         .event_handler = voice_header,
         .user_data = response,
         .crt_bundle_attach = esp_crt_bundle_attach,
@@ -179,6 +206,9 @@ static void post_audio(const uint8_t *wav, size_t wav_bytes, bool want_speech,
             err = ESP_FAIL;
         } else {
             err = esp_http_client_set_header(client, "X-Strands-Memory", encoded);
+            if (err == ESP_OK) {
+                err = set_conversation_header(client);
+            }
         }
     }
     if (err != ESP_OK) {
@@ -256,6 +286,8 @@ static void post_audio(const uint8_t *wav, size_t wav_bytes, bool want_speech,
         if (cJSON_IsString(memory_item)) {
             response->memory = memory_item->valuestring;
         }
+        response->reset_conversation = cJSON_IsTrue(
+            cJSON_GetObjectItemCaseSensitive(response->metadata, "reset_conversation"));
     }
     if (response->reply == NULL) {
         err = ESP_ERR_INVALID_RESPONSE;

@@ -106,7 +106,11 @@ The display starts at 50% brightness and dims to 15% after 30 seconds without to
 
 Petting and feeding work offline and finish after a short animation. Swipe left or right to keep using all six costumes. The Frog answers with a playful, curious personality and can remember simple details you tell it, such as your name or a favorite hobby. Try “My favorite color is blue,” then ask “What is my favorite color?”
 
-Memory is a short summary of up to 320 UTF-8 bytes, saved on the Frog across restarts and deep sleep. It is sent with each short question and updated during the same AI call. Replies default to one brief sentence, and [OpenRouter routing](https://openrouter.ai/docs/guides/routing/provider-selection) prioritizes provider latency for the same DeepSeek model. Short questions also use the [paid priority serving tier](https://openrouter.ai/docs/guides/features/service-tiers), with DeepSeek reasoning disabled. This tier has higher token prices than standard serving. The cloud package includes precompiled Python libraries to reduce first-request startup work. Lambda uses 1,769 MB so Python startup has more CPU available. It is a limited, AI-generated summary, so details can be omitted or replaced over time. Say “forget our conversations” to clear it. Long transcripts stay separate from this memory.
+Follow-up questions include up to three recent successful question-and-answer pairs, shortened as needed to fit a 2 KB limit. This temporary conversation stays in RAM and clears on deep sleep or after five minutes without another successful reply. Long transcripts are not added to it. Try “Which planet is the smallest?” followed by “How big is it?”
+
+Personal details, such as your name and preferences, use a separate AI-generated summary of up to 320 UTF-8 bytes, saved on the Frog across restarts and deep sleep. The same reply call updates this summary, so there is no extra AI request. It is limited, so details can be omitted or replaced over time. Say “forget our conversations” to clear both recent context and saved personal memory.
+
+Replies default to one brief sentence, and [OpenRouter routing](https://openrouter.ai/docs/guides/routing/provider-selection) prioritizes provider latency for the same DeepSeek model. Short questions also use the [paid priority serving tier](https://openrouter.ai/docs/guides/features/service-tiers), with DeepSeek reasoning disabled. This tier has higher token prices than standard serving. The cloud package includes precompiled Python libraries to reduce first-request startup work. Lambda uses 1,769 MB so Python startup has more CPU available.
 
 ## Long transcription
 
@@ -116,7 +120,7 @@ Long transcription sends short audio clips to Whisper for English transcription,
 
 ## How it works
 
-The ESP32-S3 records audio and sends a WAV over HTTPS to API Gateway. Lambda authenticates the device and calls Whisper through OpenRouter. For a short question, Strands Agents prompts DeepSeek and can send the reply to ElevenLabs for speech. The device displays the reply and animates the frog as it listens or speaks. For short questions, the Frog keeps a small memory summary on the device and includes it with the next question.
+The ESP32-S3 records audio and sends a WAV over HTTPS to API Gateway. Lambda authenticates the device and calls Whisper through OpenRouter. For a short question, Strands Agents prompts DeepSeek and can send the reply to ElevenLabs for speech. The device displays the reply and animates the frog as it listens or speaks. Short questions include bounded recent conversation and a small saved summary of personal details.
 
 `firmware/` holds the ESP-IDF application, Wi-Fi portal, and frog artwork. `cloud/` holds the Lambda function and CloudFormation template. Run the cloud unit tests from the repository root.
 
