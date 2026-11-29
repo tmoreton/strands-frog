@@ -9,7 +9,7 @@ Turn a round Waveshare ESP32-S3 touchscreen into a pocket voice assistant with a
 - An AWS account and an OpenRouter API key. The device uses your AWS endpoint and your OpenRouter account.
 
 ```sh
-git clone --branch feature/rust-backend-only https://github.com/tmoreton/strands-frog.git
+git clone https://github.com/tmoreton/strands-frog.git
 cd strands-frog
 ```
 
