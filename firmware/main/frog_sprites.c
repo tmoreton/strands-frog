@@ -68,3 +68,10 @@ const lv_image_dsc_t frog_royal_crown =
 
 const lv_image_dsc_t frog_knight_helmet =
     ARGB_IMAGE(frog_costume_pixels + HELMET_BYTES, FROG_SPRITE_WIDTH, FROG_SPRITE_HEIGHT);
+
+const lv_image_dsc_t frog_pet_heart =
+    ARGB_IMAGE(frog_costume_pixels + 2 * HELMET_BYTES, FROG_PET_HEART_WIDTH, FROG_PET_HEART_HEIGHT);
+
+const lv_image_dsc_t frog_food_fly =
+    ARGB_IMAGE(frog_costume_pixels + 2 * HELMET_BYTES + ARGB_BYTES(FROG_PET_HEART_WIDTH, FROG_PET_HEART_HEIGHT),
+               FROG_FOOD_FLY_WIDTH, FROG_FOOD_FLY_HEIGHT);

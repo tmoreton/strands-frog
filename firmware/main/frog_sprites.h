@@ -8,6 +8,10 @@
 #define FROG_THEME_OVERLAY_HEIGHT 64
 #define FROG_ORBIT_STAR_WIDTH 28
 #define FROG_ORBIT_STAR_HEIGHT 28
+#define FROG_PET_HEART_WIDTH 32
+#define FROG_PET_HEART_HEIGHT 32
+#define FROG_FOOD_FLY_WIDTH 32
+#define FROG_FOOD_FLY_HEIGHT 32
 
 typedef enum {
     FROG_IDLE,
@@ -38,3 +42,5 @@ extern const lv_image_dsc_t frog_astronaut_helmet;
 extern const lv_image_dsc_t frog_orbit_star;
 extern const lv_image_dsc_t frog_royal_crown;
 extern const lv_image_dsc_t frog_knight_helmet;
+extern const lv_image_dsc_t frog_pet_heart;
+extern const lv_image_dsc_t frog_food_fly;

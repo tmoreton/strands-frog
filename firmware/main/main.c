@@ -30,6 +30,7 @@
 #include "long_transcript.h"
 #include "nvs.h"
 #include "nvs_flash.h"
+#include "pet_memory.h"
 #include "voice_client.h"
 #include "wifi_profiles.h"
 #include "wifi_setup.h"
@@ -1049,7 +1050,7 @@ static void voice_worker(void *context)
         if (problem == NULL && connected()) {
             board_ui_show(BOARD_UI_THINKING, NULL);
             if (apply_clock_floor()) {
-                voice_client_request(wav, wav_bytes, want_speech, &response);
+                voice_client_request(wav, wav_bytes, want_speech, pet_memory_get(), &response);
                 remember_https_date(response.https_date);
             } else {
                 problem = "Couldn't set the clock for a secure connection.";
@@ -1058,6 +1059,16 @@ static void voice_worker(void *context)
         free(wav);
 
         bool ok = response.reply != NULL;
+        if (ok && response.memory != NULL) {
+            esp_err_t err = pet_memory_save(response.memory);
+            if (err != ESP_OK) {
+                ESP_LOGW(TAG, "Couldn't persist AI memory: %s", esp_err_to_name(err));
+                if (response.memory[0] == '\0') {
+                    ok = false;
+                    problem = "Couldn't clear saved memory. Try again.";
+                }
+            }
+        }
         if (ok) {
             board_ui_show(BOARD_UI_REPLY, response.reply);
             if (response.stream != NULL) {
@@ -1068,7 +1079,7 @@ static void voice_worker(void *context)
                 ESP_LOGI(TAG, "DEMO SPEECH %s", played ? "OK" : "ERROR");
             }
         } else {
-            if (!connected()) {
+            if (!connected() && problem == NULL) {
                 problem = "Wi-Fi disconnected. Try again once it's back.";
             } else if (problem == NULL) {
                 problem = response.error != NULL ? response.error
@@ -1246,6 +1257,10 @@ void app_main(void)
 {
     configure_power_saving();
     ESP_ERROR_CHECK(nvs_flash_init());
+    esp_err_t memory_result = pet_memory_load();
+    if (memory_result != ESP_OK && memory_result != ESP_ERR_NVS_NOT_FOUND) {
+        ESP_LOGW(TAG, "Couldn't load AI memory: %s", esp_err_to_name(memory_result));
+    }
     load_speaker_volume();
 
     device_events = xEventGroupCreate();

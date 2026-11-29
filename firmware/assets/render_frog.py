@@ -267,6 +267,28 @@ def draw_star():
     p.rect((1, 3, 5, 3), "white")
     return p.scaled(4)
 
+def draw_heart():
+    p = Painter(8, 8)
+    p.polygon(((1, 1), (2, 1), (3, 2), (4, 2), (5, 1), (6, 1),
+               (7, 2), (7, 4), (4, 7), (3, 7), (0, 4), (0, 2)), "cheek")
+    p.rect((1, 2, 2, 2), "tongue_light")
+    return p.scaled(4)
+
+
+def draw_fly():
+    p = Painter(8, 8)
+    p.polygon(((0, 1), (2, 1), (3, 3), (3, 4), (1, 4), (0, 3)), "blue")
+    p.polygon(((5, 1), (7, 1), (7, 3), (5, 4), (4, 4), (4, 3)), "blue")
+    p.rect((1, 1, 1, 2), "white")
+    p.rect((6, 1, 6, 2), "white")
+    p.rect((2, 3, 5, 4), "navy")
+    p.rect((3, 5, 4, 6), "blue_shadow")
+    p.rect((2, 3, 2, 3), "white")
+    p.rect((5, 3, 5, 3), "white")
+    p.rect((2, 6, 2, 7), "gold_shadow")
+    p.rect((5, 6, 5, 7), "gold_shadow")
+    return p.scaled(4)
+
 
 def pack_rgb565(image):
     rgb = image.convert("RGB").get_flattened_data()
@@ -324,19 +346,23 @@ def main():
     wizard, garden = draw_wizard(), draw_garden()
     helmet, star = draw_astronaut(), draw_star()
     crown, knight = draw_crown(), draw_knight()
+    heart, fly = draw_heart(), draw_fly()
     assert wizard.size == garden.size == read_dimensions(header, "FROG_THEME_OVERLAY")
     assert star.size == read_dimensions(header, "FROG_ORBIT_STAR")
     assert helmet.size == crown.size == knight.size == (216, 176)
+    assert heart.size == read_dimensions(header, "FROG_PET_HEART")
+    assert fly.size == read_dimensions(header, "FROG_FOOD_FLY")
     write_argb("frog_theme_overlays.argb8888", (wizard, garden))
     write_argb("frog_astronaut.argb8888", (helmet, star))
-    write_argb("frog_costumes.argb8888", (crown, knight))
+    write_argb("frog_costumes.argb8888", (crown, knight, heart, fly))
     for name, image in (("charm-frog.svg", frames[0]), ("wizard-hat.svg", wizard),
                         ("garden-crown.svg", garden), ("astronaut-helmet.svg", helmet),
                         ("orbit-star.svg", star), ("royal-crown.svg", crown),
-                        ("knight-helmet.svg", knight)):
+                        ("knight-helmet.svg", knight), ("pet-heart.svg", heart),
+                        ("food-fly.svg", fly)):
         write_svg(name, image)
 
-    for name, images in (("pose", frames), ("overlay", (wizard, garden, helmet, star, crown, knight))):
+    for name, images in (("pose", frames), ("overlay", (wizard, garden, helmet, star, crown, knight, heart, fly))):
         for index, image in enumerate(images):
             alpha = image.getchannel("A")
             assert set(alpha.get_flattened_data()).issubset({0, 255})

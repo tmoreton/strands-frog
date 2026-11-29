@@ -88,7 +88,8 @@ To add an iPhone hotspot, turn on **Allow Others to Join** and **Maximize Compat
 
 | Control | Action |
 | --- | --- |
-| Tap the idle screen | Make the frog hop and flick its tongue. Astronaut also sends a star around its helmet. |
+| Tap the idle screen | Pet the frog for hearts, a happy bounce, and a wink. Astronaut also sends a star around its helmet. |
+| Swipe up on the idle screen | Feed the frog a fly. Watch it catch the fly with its tongue. |
 | Swipe left or right on the idle screen | Switch between Classic, Wizard, Garden, Astronaut, Crown, and Knight |
 | Hold the top button, then release | Talk and send a question |
 | Double-tap the top button | Start or stop a long transcript |
@@ -101,6 +102,12 @@ Settings opens on **Battery**, which shows the charge percentage in large type. 
 
 The display starts at 50% brightness and dims to 15% after 30 seconds without touch or button input. A touch or button restores brightness and performs its usual action. On battery power, the Frog enters deep sleep after two idle minutes. Recording, processing, and playback keep it awake. USB power keeps it awake for setup and development. The processor scales between 80 and 240 MHz, and audio clocks stop between uses.
 
+## Your frog companion
+
+Petting and feeding work offline and finish after a short animation. Swipe left or right to keep using all six costumes. The Frog answers with a playful, curious personality and can remember simple details you tell it, such as your name or a favorite hobby. Try “My favorite color is blue,” then ask “What is my favorite color?”
+
+Memory is a short summary of up to 320 UTF-8 bytes, saved on the Frog across restarts and deep sleep. It is sent with each short question and updated during the same AI call. It is a limited, AI-generated summary, so details can be omitted or replaced over time. Say “forget our conversations” to clear it. Long transcripts stay separate from this memory.
+
 ## Long transcription
 
 Double-tap the top button to start a long recording, then double-tap it again to stop. If the screen is off, wake it with one tap first. Recording also stops at the one-hour limit. After the last clips finish processing, swipe up to read the timestamped transcript and tap **Next** when there are more pages.
@@ -109,7 +116,7 @@ Long transcription sends short audio clips to Whisper for English transcription,
 
 ## How it works
 
-The ESP32-S3 records audio and sends a WAV over HTTPS to API Gateway. Lambda authenticates the device and calls Whisper through OpenRouter. For a short question, Strands Agents prompts DeepSeek and can send the reply to ElevenLabs for speech. The device displays the reply and animates the frog as it listens or speaks. Each question starts a fresh turn.
+The ESP32-S3 records audio and sends a WAV over HTTPS to API Gateway. Lambda authenticates the device and calls Whisper through OpenRouter. For a short question, Strands Agents prompts DeepSeek and can send the reply to ElevenLabs for speech. The device displays the reply and animates the frog as it listens or speaks. For short questions, the Frog keeps a small memory summary on the device and includes it with the next question.
 
 `firmware/` holds the ESP-IDF application, Wi-Fi portal, and frog artwork. `cloud/` holds the Lambda function and CloudFormation template. Run the cloud unit tests from the repository root.
 

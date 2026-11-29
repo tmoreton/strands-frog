@@ -17,12 +17,15 @@ from urllib.request import Request, urlopen
 from voice_support import (
     DISPLAY_CONTROL_CHARS,
     MAX_MESSAGE_CHARS,
+    MAX_MEMORY_BYTES,
     MAX_REPLY_CHARS,
     MAX_SPEECH_BYTES,
     MAX_VOICE_BODY_BYTES,
     OPENROUTER_MODEL,
     OPENROUTER_URL,
     openrouter_answer,
+    parse_answer,
+    valid_memory,
     valid_voice_wav,
 )
 
@@ -32,13 +35,14 @@ STT_TIMEOUT = 8
 CHAT_TIMEOUT = 10
 TTS_TIMEOUT = 6
 MAX_ENCODED_VOICE_BODY = 4 * ((MAX_VOICE_BODY_BYTES + 2) // 3)
+MAX_ENCODED_MEMORY = 4 * ((MAX_MEMORY_BYTES + 2) // 3)
 LOGGER = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
 class VoiceServices:
     transcribe: Callable[[bytes], str]
-    answer: Callable[[str], str] | None = None
+    answer: Callable[[str, str | None], str] | None = None
     synthesize: Callable[[str], bytes] | None = None
 
 
@@ -50,8 +54,11 @@ def json_response(status: int, payload: dict) -> dict:
     }
 
 
-def voice_response(reply: str, transcript: str, pcm: bytes) -> dict:
-    header = json.dumps({"reply": reply, "transcript": transcript}, ensure_ascii=False, separators=(",", ":")).encode()
+def voice_response(reply: str, transcript: str, pcm: bytes, memory: str | None = None) -> dict:
+    metadata = {"reply": reply, "transcript": transcript}
+    if memory is not None:
+        metadata["memory"] = memory
+    header = json.dumps(metadata, ensure_ascii=False, separators=(",", ":")).encode()
     body = struct.pack("<I", len(header)) + header + pcm
     return {
         "statusCode": 200,
@@ -96,6 +103,20 @@ def handle_request(
         return json_response(400, {"error": "Expected 0.25 to 12 seconds of 16 kHz mono PCM16 WAV"})
 
     transcribe_only = headers.get("x-strands-mode", "").strip().lower() == "transcribe"
+    memory = None
+    if not transcribe_only and "x-strands-memory" in headers:
+        try:
+            encoded_memory = headers["x-strands-memory"]
+            if not isinstance(encoded_memory, str):
+                raise ValueError("Memory is invalid")
+            encoded_memory = encoded_memory.strip()
+            if len(encoded_memory) > MAX_ENCODED_MEMORY:
+                raise ValueError("Memory is too large")
+            memory = base64.b64decode(encoded_memory, validate=True).decode("utf-8")
+            if not valid_memory(memory):
+                raise ValueError("Memory is invalid")
+        except (binascii.Error, UnicodeError, ValueError):
+            return json_response(400, {"error": "Invalid conversation memory"})
     try:
         services = get_services(transcribe_only)
     except Exception as error:
@@ -111,27 +132,39 @@ def handle_request(
         return json_response(422, {"error": "No speech detected. Try again."})
     if transcribe_only:
         return json_response(200, {"transcript": transcript})
-    if services.answer is None or services.synthesize is None:
-        return json_response(503, {"error": "Voice is unavailable"})
-
-    try:
-        reply = services.answer(transcript).translate(DISPLAY_CONTROL_CHARS).strip()[:MAX_REPLY_CHARS]
-    except Exception as error:
-        LOGGER.warning("Chat failed (%s)", type(error).__name__)
-        return json_response(502, {"error": "Agent unavailable. Try again."})
+    memory_update = None
+    forget = re.fullmatch(
+        r"(?:please[, ]+)?(?:frog[, ]+)?(?:forget our conversations?|forget everything you remember about me)"
+        r"(?:[, ]+please)?[.!?]*",
+        transcript.casefold(),
+    )
+    if forget:
+        reply = "All forgotten. Fresh lily pad, fresh start."
+        memory_update = ""
+    else:
+        if services.answer is None:
+            return json_response(503, {"error": "Voice is unavailable"})
+        try:
+            output = services.answer(transcript, memory)
+            reply, memory_update = parse_answer(output, memory is not None)
+            reply = reply.translate(DISPLAY_CONTROL_CHARS).strip()[:MAX_REPLY_CHARS]
+            reply.encode("utf-8")
+        except Exception as error:
+            LOGGER.warning("Chat failed (%s)", type(error).__name__)
+            return json_response(502, {"error": "Agent unavailable. Try again."})
     if not reply:
         return json_response(502, {"error": "Agent returned no text"})
 
     pcm = b""
     tts_enabled = headers.get("x-strands-tts", "").strip().lower() != "off"
-    if tts_enabled and deadline - time.monotonic() > TTS_TIMEOUT + 1:
+    if tts_enabled and services.synthesize is not None and deadline - time.monotonic() > TTS_TIMEOUT + 1:
         try:
             speech = services.synthesize(reply)
             if isinstance(speech, bytes) and 0 < len(speech) <= MAX_SPEECH_BYTES and len(speech) % 2 == 0:
                 pcm = speech
         except Exception as error:
             LOGGER.warning("Speech synthesis failed (%s)", type(error).__name__)
-    return voice_response(reply, transcript, pcm)
+    return voice_response(reply, transcript, pcm, memory_update)
 
 
 def openrouter_audio(api_key: str, path: str, payload: dict, timeout: int, content_type: str, max_bytes: int) -> bytes:
@@ -197,7 +230,11 @@ def configured_services(transcribe_only: bool) -> VoiceServices:
         return openrouter_audio(api_key, "/audio/speech", payload, TTS_TIMEOUT, "audio/pcm", MAX_SPEECH_BYTES)
 
     logging.getLogger("strands").setLevel(logging.CRITICAL)
-    answer = openrouter_answer(api_key, os.getenv("OPENROUTER_MODEL_ID") or OPENROUTER_MODEL, timeout=CHAT_TIMEOUT)
+
+    def answer(message: str, memory: str | None) -> str:
+        respond = openrouter_answer(api_key, os.getenv("OPENROUTER_MODEL_ID") or OPENROUTER_MODEL, timeout=CHAT_TIMEOUT)
+        return respond(message, memory)
+
     return VoiceServices(transcribe, answer, synthesize)
 
 

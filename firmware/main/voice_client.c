@@ -10,8 +10,10 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "mbedtls/base64.h"
+#include "pet_memory.h"
 
-#define REPLY_CAPACITY 4096
+#define REPLY_CAPACITY 5120
 #define SPEECH_MAX_BYTES (16000 * 2 * 20)
 #define SECONDS_PER_DAY 86400
 #define UPLOAD_CHUNK_BYTES 2048
@@ -135,7 +137,7 @@ static cJSON *read_voice_reply(esp_http_client_handle_t client, int64_t length, 
 }
 
 static void post_audio(const uint8_t *wav, size_t wav_bytes, bool want_speech,
-                       bool transcribe_only, voice_response_t *response)
+                       bool transcribe_only, const char *memory, voice_response_t *response)
 {
     const esp_http_client_config_t config = {
         .url = STRANDS_CLOUD_URL,
@@ -163,6 +165,18 @@ static void post_audio(const uint8_t *wav, size_t wav_bytes, bool want_speech,
         err = esp_http_client_set_header(client, "X-Strands-Mode", "transcribe");
     } else if (err == ESP_OK && !want_speech) {
         err = esp_http_client_set_header(client, "X-Strands-TTS", "off");
+    }
+    if (err == ESP_OK && !transcribe_only) {
+        char encoded[4 * ((PET_MEMORY_MAX_BYTES + 2) / 3) + 1] = {0};
+        size_t encoded_bytes;
+        if (!pet_memory_is_valid(memory)) {
+            err = ESP_ERR_INVALID_ARG;
+        } else if (mbedtls_base64_encode((unsigned char *)encoded, sizeof(encoded), &encoded_bytes,
+                                       (const unsigned char *)memory, strlen(memory)) != 0) {
+            err = ESP_FAIL;
+        } else {
+            err = esp_http_client_set_header(client, "X-Strands-Memory", encoded);
+        }
     }
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "Voice request failed at %s: %s", stage, esp_err_to_name(err));
@@ -229,6 +243,10 @@ static void post_audio(const uint8_t *wav, size_t wav_bytes, bool want_speech,
         response->metadata = read_voice_reply(client, length, &response->speech_bytes);
         response->reply = metadata_text(response->metadata, "reply");
         response->transcript = metadata_text(response->metadata, "transcript");
+        const cJSON *memory_item = cJSON_GetObjectItemCaseSensitive(response->metadata, "memory");
+        if (cJSON_IsString(memory_item)) {
+            response->memory = memory_item->valuestring;
+        }
     }
     if (response->reply == NULL) {
         err = ESP_ERR_INVALID_RESPONSE;
@@ -255,9 +273,9 @@ failed:
 }
 
 void voice_client_request(const uint8_t *wav, size_t wav_bytes, bool want_speech,
-                          voice_response_t *response)
+                          const char *memory, voice_response_t *response)
 {
-    post_audio(wav, wav_bytes, want_speech, false, response);
+    post_audio(wav, wav_bytes, want_speech, false, memory, response);
 }
 
 esp_err_t voice_client_transcribe(const uint8_t *wav, size_t wav_bytes, char *text, size_t capacity)
@@ -267,7 +285,7 @@ esp_err_t voice_client_transcribe(const uint8_t *wav, size_t wav_bytes, char *te
     }
     text[0] = '\0';
     voice_response_t response = {0};
-    post_audio(wav, wav_bytes, false, true, &response);
+    post_audio(wav, wav_bytes, false, true, NULL, &response);
     esp_err_t result = ESP_ERR_INVALID_RESPONSE;
     if (response.status == 422) {
         result = ESP_OK;

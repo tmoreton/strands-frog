@@ -9,6 +9,7 @@
 typedef struct {
     const char *reply;
     const char *transcript;
+    const char *memory;
     const char *error;
     uint64_t https_date;
     struct cJSON *metadata;
@@ -20,7 +21,7 @@ typedef struct {
 
 // Pass a zero-initialized response. Text remains valid until voice_client_close().
 void voice_client_request(const uint8_t *wav, size_t wav_bytes, bool want_speech,
-                          voice_response_t *response);
+                          const char *memory, voice_response_t *response);
 
 // A silent clip is a successful request with an empty transcript.
 esp_err_t voice_client_transcribe(const uint8_t *wav, size_t wav_bytes, char *text, size_t capacity);

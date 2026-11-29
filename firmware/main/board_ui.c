@@ -83,12 +83,24 @@ static const frog_frame_t ready_frames[] = {
 };
 
 static const frog_frame_t tap_frames[] = {
-    {FROG_CROUCH, 0, 4, 90}, {FROG_HOP, 0, -10, 75}, {FROG_HOP, 0, -26, 140},
-    {FROG_HOP, 0, -12, 75}, {FROG_CROUCH, 0, 4, 90},
-    {FROG_TONGUE_SHORT, 0, 0, 80}, {FROG_TONGUE_LONG, 0, 0, 210},
-    {FROG_TONGUE_SHORT, 0, 0, 80}, {FROG_WINK, 0, 0, 210},
+    {FROG_HAPPY, 0, 0, 140}, {FROG_HAPPY, 0, -6, 110}, {FROG_WINK, 0, -10, 150},
+    {FROG_HAPPY, 0, -4, 110}, {FROG_CROUCH, 0, 2, 90},
+    {FROG_HAPPY, 0, 0, 200}, {FROG_WINK, 0, 0, 250},
 };
 static const frog_motion_t tap_motion = MOTION(tap_frames, 0);
+
+static const frog_frame_t feed_frames[] = {
+    {FROG_THINK_RIGHT, 0, 0, 120}, {FROG_LISTEN, 0, 0, 120}, {FROG_LISTEN, 0, 0, 110},
+    {FROG_TONGUE_SHORT, 0, 0, 80}, {FROG_TONGUE_LONG, 0, 0, 120},
+    {FROG_TONGUE_SHORT, 0, 0, 90}, {FROG_LISTEN, 0, 0, 100},
+    {FROG_HAPPY, 0, 0, 130}, {FROG_LISTEN, 0, 0, 90}, {FROG_HAPPY, 0, 0, 100},
+    {FROG_CROUCH, 0, 3, 70}, {FROG_HOP, 0, -16, 140},
+    {FROG_CROUCH, 0, 3, 80}, {FROG_HAPPY, 0, 0, 250},
+};
+static const frog_motion_t feed_motion = MOTION(feed_frames, 0);
+static const lv_point_t fly_positions[] = {
+    {178, 60}, {154, 74}, {130, 80}, {106, 92}, {94, 96},
+};
 
 static const frog_frame_t waiting_frames[] = {
     {FROG_THINK_LEFT, -2, 0, 550}, {FROG_IDLE, 0, 0, 140},
@@ -136,6 +148,8 @@ static lv_indev_read_cb_t original_touch_read;
 static lv_obj_t *frog;
 static lv_obj_t *frog_accessory;
 static lv_obj_t *frog_orbit_star_image;
+static lv_obj_t *pet_hearts[2];
+static lv_obj_t *food_fly;
 static lv_timer_t *frog_timer;
 static const frog_motion_t *active_motion;
 static size_t frame_index;
@@ -431,6 +445,34 @@ static void position_frog_accessory(int32_t x, int32_t y)
     lv_obj_set_pos(frog_accessory, x, accessory_y);
 }
 
+static void hide_home_effects(void)
+{
+    for (size_t i = 0; i < sizeof(pet_hearts) / sizeof(pet_hearts[0]); ++i) {
+        lv_obj_add_flag(pet_hearts[i], LV_OBJ_FLAG_HIDDEN);
+    }
+    lv_obj_add_flag(food_fly, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void position_home_effects(int32_t x, int32_t y)
+{
+    bool petting = frog_audio_mode == FROG_AUDIO_NONE && active_motion == &tap_motion;
+    for (size_t i = 0; i < sizeof(pet_hearts) / sizeof(pet_hearts[0]); ++i) {
+        lv_obj_set_flag(pet_hearts[i], LV_OBJ_FLAG_HIDDEN, !petting);
+        if (petting) {
+            int32_t heart_x = x + (i == 0 ? -112 : 112);
+            int32_t heart_y = y + (i == 0 ? 15 : 3) - (int32_t)frame_index * 5;
+            lv_obj_set_pos(pet_hearts[i], heart_x, heart_y);
+        }
+    }
+    bool flying = frog_audio_mode == FROG_AUDIO_NONE && active_motion == &feed_motion &&
+                  frame_index < sizeof(fly_positions) / sizeof(fly_positions[0]);
+    lv_obj_set_flag(food_fly, LV_OBJ_FLAG_HIDDEN, !flying);
+    if (flying) {
+        const lv_point_t *point = &fly_positions[frame_index];
+        lv_obj_set_pos(food_fly, x + point->x, y + point->y - FROG_FOOD_FLY_HEIGHT / 2);
+    }
+}
+
 static void show_frog_sprite(frog_sprite_t pose, int32_t x, int32_t y)
 {
     const lv_image_dsc_t *sprite = &frog_sprites[pose];
@@ -439,6 +481,7 @@ static void show_frog_sprite(frog_sprite_t pose, int32_t x, int32_t y)
     }
     lv_obj_set_pos(frog, x, y);
     position_frog_accessory(x, y);
+    position_home_effects(x, y);
 }
 
 static void show_frog_frame(void)
@@ -483,7 +526,7 @@ static void next_frog_frame(lv_timer_t *timer)
         return;
     }
     if (++frame_index == active_motion->count) {
-        if (active_motion == &tap_motion) {
+        if (active_motion == &tap_motion || active_motion == &feed_motion) {
             active_motion = &styles[BOARD_UI_READY].motion;
         }
         frame_index = active_motion->loop_from;
@@ -547,6 +590,7 @@ static void cycle_frog_theme(int direction)
                                 lv_obj_get_style_y(frog, LV_PART_MAIN));
     }
     lv_obj_set_flag(frog_accessory, LV_OBJ_FLAG_HIDDEN, frog_theme == FROG_THEME_CLASSIC);
+    animate_frog(&styles[BOARD_UI_READY].motion, frog_y);
 }
 
 static void on_home_touch(lv_event_t *event)
@@ -581,6 +625,9 @@ static void on_home_touch(lv_event_t *event)
         home_touch.active = false;
         if (LV_ABS(dx) >= HOME_SWIPE_PX && LV_ABS(dx) > LV_ABS(dy)) {
             cycle_frog_theme(dx < 0 ? 1 : -1);
+        } else if (dy <= -HOME_SWIPE_PX && LV_ABS(dy) > LV_ABS(dx)) {
+            cancel_star_orbit();
+            animate_frog(&feed_motion, frog_y);
         } else if (!home_touch.moved && lv_tick_elaps(home_touch.started_at) < HOME_TAP_MS) {
             animate_frog(&tap_motion, frog_y);
             if (frog_theme == FROG_THEME_ASTRONAUT) {
@@ -648,6 +695,7 @@ static void show_panel(panel_view_t view)
     }
     home_touch.active = false;
     cancel_star_orbit();
+    hide_home_effects();
     panel_view = view;
     bool home = view == PANEL_HOME;
     bool settings = view == PANEL_SETTINGS;
@@ -1030,6 +1078,19 @@ void board_ui_init(unsigned volume, esp_err_t (*save_volume)(unsigned), esp_err_
     lv_obj_remove_flag(frog_orbit_star_image, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_flag(frog_orbit_star_image, LV_OBJ_FLAG_HIDDEN);
 
+    for (size_t i = 0; i < sizeof(pet_hearts) / sizeof(pet_hearts[0]); ++i) {
+        pet_hearts[i] = lv_image_create(screen);
+        lv_image_set_src(pet_hearts[i], &frog_pet_heart);
+        lv_obj_set_align(pet_hearts[i], LV_ALIGN_TOP_MID);
+        lv_obj_remove_flag(pet_hearts[i], LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_flag(pet_hearts[i], LV_OBJ_FLAG_HIDDEN);
+    }
+    food_fly = lv_image_create(screen);
+    lv_image_set_src(food_fly, &frog_food_fly);
+    lv_obj_set_align(food_fly, LV_ALIGN_TOP_MID);
+    lv_obj_remove_flag(food_fly, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(food_fly, LV_OBJ_FLAG_HIDDEN);
+
     frog_timer = lv_timer_create(next_frog_frame, 1000, NULL);
     if (frog_timer != NULL) {
         lv_timer_pause(frog_timer);
@@ -1068,6 +1129,7 @@ static void show_voice_state(board_ui_state_t state, const char *detail)
     if ((int)state != active_state) {
         home_touch.active = false;
         cancel_star_orbit();
+        hide_home_effects();
         active_state = state;
         update_home_text_visibility();
         if (!show_reply) {
