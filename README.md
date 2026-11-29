@@ -106,7 +106,7 @@ The display starts at 50% brightness and dims to 15% after 30 seconds without to
 
 Petting and feeding work offline and finish after a short animation. Swipe left or right to keep using all six costumes. The Frog answers with a playful, curious personality and can remember simple details you tell it, such as your name or a favorite hobby. Try “My favorite color is blue,” then ask “What is my favorite color?”
 
-Memory is a short summary of up to 320 UTF-8 bytes, saved on the Frog across restarts and deep sleep. It is sent with each short question and updated during the same AI call. Replies default to one brief sentence, and [OpenRouter routing](https://openrouter.ai/docs/guides/routing/provider-selection) prioritizes provider latency for the same DeepSeek model. The cloud package includes precompiled Python libraries to reduce first-request startup work. It is a limited, AI-generated summary, so details can be omitted or replaced over time. Say “forget our conversations” to clear it. Long transcripts stay separate from this memory.
+Memory is a short summary of up to 320 UTF-8 bytes, saved on the Frog across restarts and deep sleep. It is sent with each short question and updated during the same AI call. Replies default to one brief sentence, and [OpenRouter routing](https://openrouter.ai/docs/guides/routing/provider-selection) prioritizes provider latency for the same DeepSeek model. The cloud package includes precompiled Python libraries to reduce first-request startup work. Lambda uses 1,769 MB so Python startup has more CPU available. It is a limited, AI-generated summary, so details can be omitted or replaced over time. Say “forget our conversations” to clear it. Long transcripts stay separate from this memory.
 
 ## Long transcription
 

@@ -76,7 +76,7 @@ Resources:
       Architectures:
         - arm64
       Handler: handler.lambda_handler
-      MemorySize: 512
+      MemorySize: 1769
       Timeout: 28
       Role: !GetAtt VoiceRole.Arn
       Code:
