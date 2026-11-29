@@ -87,6 +87,7 @@ def openrouter_answer(api_key: str, model_id: str, *, timeout: float) -> Callabl
         params = {
             "max_tokens": 280 if memory_enabled else 100,
             "extra_body": {
+                "service_tier": "priority",
                 "reasoning": {"enabled": False},
                 "provider": {"zdr": True, "sort": "latency"},
             },

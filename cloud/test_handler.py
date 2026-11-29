@@ -282,6 +282,8 @@ class CloudVoiceTest(unittest.TestCase):
             prompt = agents[index].call_args.args[0]
             instructions = agent_type.call_args_list[index].kwargs["system_prompt"]
             params = model_type.call_args_list[index].kwargs["params"]
+            self.assertEqual(params["extra_body"]["service_tier"], "priority")
+            self.assertEqual(params["extra_body"]["reasoning"], {"enabled": False})
             self.assertEqual(params["extra_body"]["provider"], {"zdr": True, "sort": "latency"})
             if memory is None:
                 self.assertEqual(prompt, "What is my name?")
