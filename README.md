@@ -106,7 +106,7 @@ The display starts at 50% brightness and dims to 15% after 30 seconds without to
 
 Petting and feeding work offline and finish after a short animation. Swipe left or right to keep using all six costumes. The Frog answers with a playful, curious personality and can remember simple details you tell it, such as your name or a favorite hobby. Try “My favorite color is blue,” then ask “What is my favorite color?”
 
-Follow-up questions include up to three recent successful question-and-answer pairs, shortened as needed to fit a 2 KB limit. This temporary conversation stays in RAM and clears on deep sleep or after five minutes without another successful reply. Long transcripts are not added to it. Try “Which planet is the smallest?” followed by “How big is it?”
+Follow-up questions include up to three recent successful question-and-answer pairs, shortened as needed to fit a 2 KB limit. This temporary conversation stays in RAM and clears on deep sleep or after five minutes without another successful reply. An accepted idle sleep request clears it before the hardware powers down. Explicit questions about an earlier chat get a fresh-chat clarification when no recent context is available. Long transcripts are not added to it. Try “Which planet is the smallest?” followed by “How big is it?”
 
 Personal details, such as your name and preferences, use a separate AI-generated summary of up to 320 UTF-8 bytes, saved on the Frog across restarts and deep sleep. The same reply call updates this summary, so there is no extra AI request. It is limited, so details can be omitted or replaced over time. Say “forget our conversations” to clear both recent context and saved personal memory.
 
@@ -122,10 +122,28 @@ Long transcription sends short audio clips to Whisper for English transcription,
 
 The ESP32-S3 records audio and sends a WAV over HTTPS to API Gateway. Lambda authenticates the device and calls Whisper through OpenRouter. For a short question, Strands Agents prompts DeepSeek and can send the reply to ElevenLabs for speech. The device displays the reply and animates the frog as it listens or speaks. Short questions include bounded recent conversation and a small saved summary of personal details.
 
-`firmware/` holds the ESP-IDF application, Wi-Fi portal, and frog artwork. `cloud/` holds the Lambda function and CloudFormation template. Run the cloud unit tests from the repository root.
+`firmware/` holds the ESP-IDF application, Wi-Fi portal, and frog artwork. `cloud/` holds the Lambda function and CloudFormation template.
+
+| File | Responsibility |
+| --- | --- |
+| [main.c](firmware/main/main.c) | Coordinate buttons, audio, Wi-Fi, and device power. |
+| [board_ui.c](firmware/main/board_ui.c) | Draw the frog, handle touch gestures, and blank the display. |
+| [conversation.c](firmware/main/conversation.c) | Keep bounded recent exchanges in RAM; clear on sleep or expiry. |
+| [pet_memory.c](firmware/main/pet_memory.c) | Save the small personal-memory summary across restarts. |
+| [handler.py](cloud/handler.py) | Validate HTTP requests and coordinate transcription, answers, and speech. |
+| [voice_support.py](cloud/voice_support.py) | Validate context and configure the Strands agent. |
+
+Run the cloud unit tests from the repository root. They use fake providers and make no paid API calls.
 
 ```sh
-uv run --python 3.12 python -m unittest discover -s cloud
+uv run --no-project --python 3.12 python -m unittest discover -s cloud
+```
+
+To include the offline test of the actual pinned Strands SDK, install the pinned dependencies in an isolated `uv` environment. That test uses an HTTP mock and needs no AWS credentials or model API key.
+
+```sh
+uv run --no-project --python 3.12 --with-requirements cloud/requirements.txt \
+  python -m unittest discover -s cloud
 ```
 
 The Wi-Fi portal includes the Strands Agents frog SVG. Its license and notice are in [firmware/assets](firmware/assets/README.md).

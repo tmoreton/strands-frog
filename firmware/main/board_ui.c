@@ -143,7 +143,7 @@ static const state_style_t styles[] = {
 
 static esp_lcd_panel_handle_t display_panel;
 static lv_display_t *board_display;
-static bool display_sleeping;
+static bool display_is_off;
 static bool display_dimmed;
 static lv_indev_read_cb_t original_touch_read;
 static lv_obj_t *frog;
@@ -347,16 +347,16 @@ esp_err_t board_ui_start_display(void)
     return ESP_OK;
 }
 
-bool board_ui_set_sleeping(bool sleeping)
+bool board_ui_set_display_off(bool off)
 {
     if (display_panel == NULL) {
         return false;
     }
-    if (sleeping == display_sleeping) {
+    if (off == display_is_off) {
         return true;
     }
 
-    if (sleeping) {
+    if (off) {
         esp_err_t err = esp_lv_adapter_pause(500);
         if (err != ESP_OK) {
             ESP_LOGW(TAG, "Couldn't pause display updates: %s", esp_err_to_name(err));
@@ -383,13 +383,13 @@ bool board_ui_set_sleeping(bool sleeping)
             ESP_LOGW(TAG, "Couldn't resume display updates: %s", esp_err_to_name(err));
             err = esp_lcd_panel_disp_on_off(display_panel, false);
             if (err != ESP_OK) {
-                ESP_LOGW(TAG, "Couldn't restore the sleeping display: %s", esp_err_to_name(err));
+                ESP_LOGW(TAG, "Couldn't turn the display off again: %s", esp_err_to_name(err));
             }
             return false;
         }
     }
 
-    display_sleeping = sleeping;
+    display_is_off = off;
     return true;
 }
 

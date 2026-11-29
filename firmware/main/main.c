@@ -382,12 +382,14 @@ static esp_err_t save_speaker_volume(unsigned percent)
     return err;
 }
 
-static void sleep_device(void)
+static void enter_deep_sleep(void)
 {
     int expected = TURN_IDLE;
     if (!atomic_compare_exchange_strong(&turn_state, &expected, TURN_STANDBY)) {
         return;
     }
+    // An accepted sleep request ends the recent conversation, even if hardware fails.
+    conversation_reset();
 
     // PWR drives GPIO3 high and BOOT drives GPIO0 low. Separate RTC wake
     // sources allow the opposite levels while keeping both buttons usable.
@@ -398,7 +400,10 @@ static void sleep_device(void)
     if (err == ESP_OK) {
         err = rtc_gpio_pullup_en(SETUP_BUTTON_GPIO);
     }
-    if (err == ESP_OK && board_ui_set_sleeping(true)) {
+    if (err == ESP_OK && !board_ui_set_display_off(true)) {
+        err = ESP_FAIL;
+    }
+    if (err == ESP_OK) {
         err = esp_wifi_stop();
         if (err == ESP_OK) {
             esp_timer_stop(reconnect_timer);
@@ -407,7 +412,7 @@ static void sleep_device(void)
             ESP_LOGI(TAG, "Entering deep sleep. Tap PWR or BOOT to wake.");
             esp_deep_sleep_start();
         }
-        board_ui_set_sleeping(false);
+        board_ui_set_display_off(false);
     }
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "Couldn't enter deep sleep: %s", esp_err_to_name(err));
@@ -431,7 +436,7 @@ static void update_idle_power(i2c_master_dev_handle_t pmu)
     // STATUS1[5] reports VBUS good. Charging can stop while USB is still attached.
     if (pmu != NULL && read_pmu_register(pmu, 0x00, &status) == ESP_OK && !(status & BIT(5))) {
         ESP_LOGI(TAG, "Automatic battery standby after %u idle seconds", (unsigned)(inactive / 1000));
-        sleep_device();
+        enter_deep_sleep();
     }
 }
 
@@ -497,7 +502,7 @@ static void handle_lower_key(lower_gesture_t *gesture, const button_state_t *low
         gesture->phase = LOWER_WAIT_SECOND;
         gesture->changed_at = now;
     } else if (!power_guard_active) {
-        sleep_device();
+        enter_deep_sleep();
     }
 }
 
@@ -587,7 +592,7 @@ static void top_button_worker(void *context)
         bool in_long_recording = long_recording_active(state);
         if (long_recording_screen_off) {
             bool wake_press = (top_changed && top.pressed) || (lower_changed && lower.pressed);
-            if ((wake_press || !in_long_recording) && board_ui_set_sleeping(false)) {
+            if ((wake_press || !in_long_recording) && board_ui_set_display_off(false)) {
                 long_recording_screen_off = false;
                 consume_wake = !keys_released;
                 board_ui_note_activity();
@@ -617,9 +622,9 @@ static void top_button_worker(void *context)
             now - top_released_at >= pdMS_TO_TICKS(TOP_TAP_MS)) {
             top_tap_pending = false;
             if (in_long_recording) {
-                long_recording_screen_off = board_ui_set_sleeping(true);
+                long_recording_screen_off = board_ui_set_display_off(true);
             } else {
-                sleep_device();
+                enter_deep_sleep();
             }
             continue;
         }
@@ -1012,6 +1017,27 @@ static void run_long_recording(void)
     }
 }
 
+// Apply requested session resets before saving durable facts. A failed explicit
+// fact clear blocks the acknowledgement while recent context stays cleared.
+static esp_err_t apply_reply_memory(const voice_response_t *response)
+{
+    if (response->reset_conversation) {
+        conversation_reset();
+    }
+    if (response->memory == NULL) {
+        return ESP_OK;
+    }
+    esp_err_t err = pet_memory_save(response->memory);
+    if (err == ESP_OK) {
+        return ESP_OK;
+    }
+    ESP_LOGW(TAG, "Couldn't persist AI memory: %s", esp_err_to_name(err));
+    if (response->reset_conversation && response->memory[0] == '\0') {
+        return err;
+    }
+    return ESP_OK;
+}
+
 static void voice_worker(void *context)
 {
     (void)context;
@@ -1060,18 +1086,9 @@ static void voice_worker(void *context)
         free(wav);
 
         bool ok = response.reply != NULL;
-        if (ok && response.reset_conversation) {
-            conversation_reset();
-        }
-        if (ok && response.memory != NULL) {
-            esp_err_t err = pet_memory_save(response.memory);
-            if (err != ESP_OK) {
-                ESP_LOGW(TAG, "Couldn't persist AI memory: %s", esp_err_to_name(err));
-                if (response.reset_conversation && response.memory[0] == '\0') {
-                    ok = false;
-                    problem = "Couldn't clear saved memory. Try again.";
-                }
-            }
+        if (ok && apply_reply_memory(&response) != ESP_OK) {
+            ok = false;
+            problem = "Couldn't clear saved memory. Try again.";
         }
         if (ok) {
             board_ui_show(BOARD_UI_REPLY, response.reply);
@@ -1265,6 +1282,8 @@ static void start_wifi(void)
 
 void app_main(void)
 {
+    ESP_LOGI(TAG, "Boot reset reason %d, wakeup cause %d",
+             (int)esp_reset_reason(), (int)esp_sleep_get_wakeup_cause());
     configure_power_saving();
     ESP_ERROR_CHECK(nvs_flash_init());
     esp_err_t memory_result = pet_memory_load();

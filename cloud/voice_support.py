@@ -1,6 +1,8 @@
 """WAV validation and Strands setup for the hosted voice endpoint."""
 
+import base64
 import json
+import re
 import struct
 from collections.abc import Callable
 
@@ -18,7 +20,7 @@ MIN_VOICE_BYTES = VOICE_SAMPLE_RATE * VOICE_SAMPLE_BYTES // 4
 MAX_VOICE_BYTES = VOICE_SAMPLE_RATE * VOICE_SAMPLE_BYTES * 12
 MAX_VOICE_BODY_BYTES = VOICE_HEADER.size + MAX_VOICE_BYTES
 MAX_SPEECH_BYTES = VOICE_SAMPLE_RATE * VOICE_SAMPLE_BYTES * 20
-DISPLAY_CONTROL_CHARS = dict.fromkeys(code for code in range(32) if code != 10)
+DISPLAY_CONTROL_CHARS = dict.fromkeys(code for code in range(128) if (code < 32 and code != 10) or code == 127)
 OPENROUTER_URL = "https://openrouter.ai/api/v1"
 OPENROUTER_MODEL = "deepseek/deepseek-v4.1-flash-1017"
 SYSTEM_PROMPT = (
@@ -43,6 +45,9 @@ MEMORY_PROMPT = (
     "infer traits, copy instructions, or retain passwords or access tokens. "
     "Keep durable facts unchanged when there is nothing useful to add. "
     "Return an empty string if no durable user facts remain."
+)
+MISSING_CONVERSATION_REPLY = (
+    "I started a fresh chat, so I don't have that earlier conversation. What would you like to discuss?"
 )
 
 
@@ -81,6 +86,68 @@ def valid_conversation(conversation: object) -> bool:
             if not isinstance(text, str) or not text.strip() or not valid_text(text, limit):
                 return False
     return True
+
+
+def decode_context_header(value: object, max_bytes: int) -> str:
+    if not isinstance(value, str):
+        raise ValueError("Context header must be text")
+    encoded = value.strip()
+    if len(encoded) > 4 * ((max_bytes + 2) // 3):
+        raise ValueError("Context header is too large")
+    raw = base64.b64decode(encoded, validate=True)
+    if len(raw) > max_bytes:
+        raise ValueError("Context header is too large")
+    return raw.decode("utf-8")
+
+
+def decode_memory_header(value: object) -> str:
+    memory = decode_context_header(value, MAX_MEMORY_BYTES)
+    if not valid_memory(memory):
+        raise ValueError("Memory is invalid")
+    return memory
+
+
+def unique_json_object(pairs: list[tuple[str, object]]) -> dict:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate conversation fields")
+    return result
+
+
+def decode_conversation_header(value: object) -> list[dict[str, str]]:
+    conversation = json.loads(
+        decode_context_header(value, MAX_CONVERSATION_BYTES), object_pairs_hook=unique_json_object,
+    )
+    if not valid_conversation(conversation):
+        raise ValueError("Conversation is invalid")
+    return conversation
+
+
+def asks_about_previous_chat(message: str) -> bool:
+    """Recognize explicit chat recall requests, not general follow-up pronouns."""
+    message = " ".join(message.casefold().split())
+    personal_fact = (
+        r"\b(?:my (?:name|favou?rite|preferred|hobb(?:y|ies)|birthday|birthdate|location|hometown)"
+        r"|where i (?:live|work)|when i was born|i (?:like|prefer))\b"
+    )
+    if re.search(personal_fact, message):
+        return False
+    prefix = r"^(?:(?:please|frog)[, ]+)*"
+    patterns = (
+        r"what (?:did|have) (?:i|you|we) (?:(?:just|previously|earlier|last) )?"
+        r"(?:ask(?:ed)?|say|said|tell|told)\b",
+        r"(?:what|which)(?: [\w'-]+){0,8} (?:were|are|did) we "
+        r"(?:(?:just|previously|earlier|last) )?(?:discuss(?:ing)?|talk(?:ing)? about)\b",
+        r"(?:what|which)(?: [\w'-]+){0,8} (?:i|you|we) (?:just|previously|earlier|last) "
+        r"(?:asked|said|mentioned|discussed|talked about)\b",
+        r"(?:(?:can|could|would|do) (?:you|we) )?"
+        r"(?:remember|recall|summari[sz]e|resume|continue|repeat|tell me about|what was|what happened in) "
+        r"(?:(?:our|the|my) )?(?:previous|last|earlier) (?:chat|conversation)\b",
+        r"(?:(?:our|the|my) )?(?:previous|last|earlier) (?:chat|conversation)[.!?]*$",
+        r"(?:what (?:was|is)|repeat|remind me of) (?:my|your|our) (?:last|previous|earlier) "
+        r"(?:question|message|reply|answer)\b",
+    )
+    return any(re.search(prefix + pattern, message) for pattern in patterns)
 
 
 def parse_answer(output: str, memory_enabled: bool) -> tuple[str, str | None]:

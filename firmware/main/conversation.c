@@ -15,6 +15,7 @@ typedef struct {
     char assistant[CONVERSATION_ASSISTANT_BYTES + 1];
 } conversation_pair_t;
 
+// Access belongs to the voice worker, or the idle owner entering deep sleep.
 static conversation_pair_t *pairs;
 static unsigned pair_count;
 static int64_t last_turn;

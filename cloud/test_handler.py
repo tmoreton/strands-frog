@@ -10,7 +10,10 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from handler import VoiceServices, configured_services, handle_request, lambda_handler
-from voice_support import MAX_CONVERSATION_BYTES, MAX_MEMORY_BYTES, MAX_SPEECH_BYTES, MAX_VOICE_BODY_BYTES, openrouter_answer
+from voice_support import (
+    MAX_CONVERSATION_BYTES, MAX_MEMORY_BYTES, MAX_SPEECH_BYTES, MAX_VOICE_BODY_BYTES,
+    MISSING_CONVERSATION_REPLY, openrouter_answer, valid_conversation,
+)
 
 TOKEN = "0" * 48
 
@@ -290,6 +293,101 @@ class CloudVoiceTest(unittest.TestCase):
             self.assertEqual(response["statusCode"], 502)
             self.assertNotIn("memory", json.loads(response["body"]))
 
+    def test_fresh_chat_recall_returns_local_reply_and_preserves_saved_facts(self):
+        memory = "Favorite color: violet."
+        event = voice_event(self.audio)
+        event["headers"]["X-Strands-Memory"] = base64.b64encode(memory.encode()).decode()
+        event["headers"]["X-Strands-Conversation"] = base64.b64encode(b"[]").decode()
+        self.reply = MISSING_CONVERSATION_REPLY
+        for transcript in (
+            "Which planet were we just discussing?", "What did I just ask?", "What did you just say?",
+            "What were we talking about?", "What was the planet I just asked about?",
+            "Do you remember our previous conversation?", "Please summarize our last chat.",
+            "What was my last question?", "Repeat my last question.",
+            "Which planet were we just discussing?",
+        ):
+            with self.subTest(transcript=transcript):
+                self.calls.clear()
+                self.transcript = transcript
+                response = self.invoke(event)
+                self.assertEqual(response["statusCode"], 200)
+                self.assertEqual(unpack_reply(response), ({
+                    "reply": MISSING_CONVERSATION_REPLY, "transcript": transcript, "reset_conversation": True,
+                }, self.pcm))
+                self.assertEqual(self.calls, ["transcribe", "synthesize"])
+                self.assertEqual(self.memories, [])
+                self.assertEqual(self.conversations, [])
+                self.assertEqual(base64.b64decode(event["headers"]["X-Strands-Memory"]).decode(), memory)
+
+    def test_fresh_chat_guard_does_not_initialize_model_and_respects_speech_off(self):
+        event = voice_event(self.audio)
+        event["headers"]["X-Strands-Memory"] = ""
+        event["headers"]["X-Strands-TTS"] = "off"
+        context = SimpleNamespace(get_remaining_time_in_millis=lambda: 28000)
+        configured_services.cache_clear()
+        self.addCleanup(configured_services.cache_clear)
+        with (
+            patch("handler.configured_credentials", return_value=(TOKEN, "test-api-key")),
+            patch("handler.openrouter_audio", return_value=b'{"text":"Which planet were we just discussing?"}') as audio,
+            patch("handler.openrouter_answer", side_effect=RuntimeError) as answer,
+        ):
+            response = lambda_handler(event, context)
+            answer.assert_not_called()
+            audio.assert_called_once()
+        metadata, pcm = unpack_reply(response)
+        self.assertEqual(pcm, b"")
+        self.assertEqual(metadata["reply"], MISSING_CONVERSATION_REPLY)
+        self.assertIs(metadata["reset_conversation"], True)
+        self.assertNotIn("memory", metadata)
+
+    def test_fresh_chat_guard_keeps_normal_questions_and_personal_recall(self):
+        event = voice_event(self.audio)
+        event["headers"]["X-Strands-Memory"] = base64.b64encode(b"Favorite color: violet.").decode()
+        for transcript in (
+            "What is the smallest planet?", "What is my favorite color?", "What is my name?",
+            "How big is it?", "What is a good last question to ask in a job interview?",
+            'What is the previous question in this riddle: "What did I just ask?"',
+            'Explain the phrase "What did you just say?"',
+            "Do you remember my favorite color from our last conversation?",
+            "What did I tell you my name was?", "What did I say my favorite color was?",
+            "What did I say my preferred food was?", "What did I tell you about my hobbies?",
+            "What did I tell you my birthday was?", "What did I say my location was?",
+            "What did I tell you about where I live?",
+        ):
+            with self.subTest(transcript=transcript):
+                self.calls.clear()
+                self.transcript = transcript
+                response = self.invoke(event, budget=1)
+                self.assertEqual(response["statusCode"], 200)
+                self.assertEqual(self.calls, ["transcribe", "answer"])
+                self.assertNotIn("reset_conversation", unpack_reply(response)[0])
+
+    def test_previous_chat_reference_with_recent_history_uses_agent(self):
+        conversation = [{"user": "What is the smallest planet?", "assistant": "Mercury."}]
+        event = voice_event(self.audio)
+        event["headers"]["X-Strands-Conversation"] = base64.b64encode(json.dumps(conversation).encode()).decode()
+        self.transcript = "Which planet were we just discussing?"
+        self.reply = "Mercury."
+        response = self.invoke(event)
+        self.assertEqual(unpack_reply(response), ({"reply": "Mercury.", "transcript": self.transcript}, self.pcm))
+        self.assertEqual(self.calls, ["transcribe", "answer", "synthesize"])
+        self.assertEqual(self.conversations, [conversation])
+
+    def test_del_is_removed_before_model_speech_and_history(self):
+        transcribe = Mock(return_value="Hi\x7f there.")
+        answer = Mock(return_value="Hello\x7f there.")
+        synthesize = Mock(return_value=self.pcm)
+        response = handle_request(
+            voice_event(self.audio), TOKEN, lambda _: VoiceServices(transcribe, answer, synthesize),
+            time.monotonic() + 27,
+        )
+        metadata, pcm = unpack_reply(response)
+        self.assertEqual(metadata, {"reply": "Hello there.", "transcript": "Hi there."})
+        self.assertEqual(pcm, self.pcm)
+        answer.assert_called_once_with("Hi there.", None, [])
+        synthesize.assert_called_once_with("Hello there.")
+        self.assertTrue(valid_conversation([{"user": metadata["transcript"], "assistant": metadata["reply"]}]))
+
     def test_forget_clears_memory_and_uses_normal_speech_policy(self):
         event = voice_event(self.audio)
         event["headers"]["X-Strands-Memory"] = base64.b64encode(b"User is Kai.").decode()
@@ -417,9 +515,11 @@ class CloudVoiceTest(unittest.TestCase):
         with self.assertLogs("handler", level="INFO") as captured:
             response = self.invoke(event)
         self.assertEqual(response["statusCode"], 200)
-        self.assertEqual(len(captured.output), 3)
-        for stage, line in zip(("stt", "chat", "tts"), captured.output):
+        self.assertEqual(len(captured.output), 4)
+        self.assertRegex(captured.output[0], rf"Voice context pairs=1 memory_bytes={len(memory.encode())}$")
+        for stage, line in zip(("stt", "chat", "tts"), captured.output[1:]):
             self.assertRegex(line, rf"Voice stage={stage} elapsed_ms=\d+$")
+        for line in captured.output:
             self.assertNotIn(self.transcript, line)
             self.assertNotIn(self.reply, line)
             self.assertNotIn(memory, line)
