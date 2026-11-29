@@ -1,0 +1,23 @@
+[package]
+name = "frog-voice"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+publish = false
+
+[dependencies]
+aws-config = { version = "1", default-features = false, features = ["behavior-version-latest", "default-https-client", "rt-tokio"] }
+aws-sdk-secretsmanager = { version = "1", default-features = false, features = ["behavior-version-latest", "default-https-client", "rt-tokio"] }
+base64 = "0.22"
+lambda_runtime = "1"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "stream"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+strands = { git = "https://github.com/strands-agents/harness-sdk", rev = "9c5d95105a8660e78b166ca40a7ba99f8d67d0f9", default-features = false, features = ["openai"] }
+strands-harness = { git = "https://github.com/strands-agents/harness-sdk", rev = "9c5d95105a8660e78b166ca40a7ba99f8d67d0f9", default-features = false, features = ["openai"] }
+subtle = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "net", "io-util"] }
+
+[profile.release]
+strip = true
+lto = "thin"

@@ -1,346 +1,41 @@
 <!doctype html>
 <html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#000000">
-  <title>Strands Wi-Fi Setup</title>
-  <style>
-    :root {
-      color-scheme: dark;
-      font-family: system-ui, -apple-system, sans-serif;
-      color: #f4f4f4;
-      background: #000;
-      --green: #95eca0;
-      --muted: #aaa;
-      --line: #343434;
-    }
-    * { box-sizing: border-box; }
-    [hidden], input[type="hidden"] { display: none !important; }
-    body { margin: 0; }
-    main { max-width: 460px; margin: 0 auto; padding: 32px 22px 52px; }
-    header { margin-bottom: 34px; }
-    .brand { display: flex; align-items: center; gap: 12px; font-weight: 650; }
-    .brand img {
-      width: 48px;
-      height: 48px;
-      object-fit: contain;
-      filter: brightness(0) saturate(100%) invert(89%) sepia(23%) saturate(803%) hue-rotate(62deg) brightness(98%) contrast(91%);
-    }
-    h1 { margin: 20px 0 8px; font-size: 34px; line-height: 1.12; letter-spacing: -.035em; }
-    h2 { margin: 0; font-size: 17px; }
-    p { margin: 0; color: var(--muted); line-height: 1.45; }
-    .section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-    .status { margin: 2px 0 12px; font-size: 14px; }
-    ul { list-style: none; padding: 0; margin: 0; }
-    li + li { margin-top: 8px; }
-    button, input { min-height: 48px; font: inherit; border-radius: 9px; }
-    button { cursor: pointer; }
-    button:disabled { cursor: default; opacity: .55; }
-    button:focus-visible, input:focus-visible { outline: 2px solid var(--green); outline-offset: 3px; }
-    .network, input { width: 100%; background: #000; color: inherit; border: 1px solid var(--line); }
-    .network { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 13px; text-align: left; }
-    .network span:first-child { overflow-wrap: anywhere; }
-    .network span:last-child { color: var(--muted); font-size: 13px; flex-shrink: 0; }
-    .text-button { background: #000; color: var(--green); border: 0; padding: 0 2px; text-align: left; }
-    form { margin-top: 22px; }
-    .selection { margin-bottom: 18px; overflow-wrap: anywhere; }
-    label { display: block; margin: 0 0 15px; font-size: 14px; font-weight: 600; }
-    input { display: block; margin-top: 6px; padding: 10px 13px; font-size: 16px; }
-    .connect { width: 100%; margin-top: 4px; border: 0; color: #000; background: var(--green); font-weight: 750; }
-    section + section { margin-top: 28px; }
-    .saved-network { padding: 12px 13px 3px; border: 1px solid var(--line); border-radius: 9px; }
-    .saved-name { display: block; overflow-wrap: anywhere; }
-    .saved-order { color: var(--muted); font-size: 13px; font-weight: 400; margin-left: 8px; }
-    .saved-actions { display: flex; gap: 22px; }
-    .feedback { margin: 18px 0; color: var(--green); overflow-wrap: anywhere; }
-    details { margin-top: 24px; color: var(--muted); line-height: 1.45; }
-    summary { color: var(--green); cursor: pointer; padding: 12px 0; }
-    details p + p { margin-top: 12px; }
-  </style>
-</head>
-<body>
-  <main>
-    <header>
-      <div class="brand"><img src="/frog.svg" alt="" width="48" height="48">Strands</div>
-      <h1>Connect to Wi-Fi</h1>
-      <p id="intro">Save up to five 2.4 GHz networks. The Frog tries the first saved network first.</p>
-    </header>
-
-    <p class="feedback" id="feedback" role="status" hidden></p>
-    <div id="chooser">
-      <section id="saved" aria-labelledby="saved-title" hidden>
-        <h2 id="saved-title">Saved networks</h2>
-        <p class="status" id="saved-status" tabindex="-1">Loading saved networks…</p>
-        <ul id="profiles" aria-label="Saved Wi-Fi networks"></ul>
-        <form id="connect-form" method="post" action="/connect">
-          <input type="hidden" name="nonce" value="__SETUP_NONCE__">
-          <button class="connect" type="submit" id="connect" disabled>Connect</button>
-        </form>
-      </section>
-
-      <section id="nearby" aria-labelledby="nearby-title" hidden>
-        <div class="section-heading">
-          <h2 id="nearby-title">Add a network</h2>
-          <button class="text-button" type="button" id="scan" disabled>Scan again</button>
-        </div>
-        <p class="status" id="status" role="status">Looking for networks…</p>
-        <button class="text-button" type="button" id="manual">Enter a network name</button>
-        <ul id="networks" aria-label="Nearby Wi-Fi networks"></ul>
-      </section>
-
-      <details>
-        <summary>Using an iPhone hotspot</summary>
-        <p>On the iPhone, open Settings → Personal Hotspot. Turn on Allow Others to Join and Maximize Compatibility. Keep that screen open while the Frog joins.</p>
-        <p>Set up the Frog from a Mac over USB-C or from a second device. If you use the same iPhone for setup and its hotspot, manually save the hotspot name and password here, tap Connect, then leave the Frog’s setup Wi-Fi and enable the hotspot.</p>
-      </details>
-    </div>
-
-    <form id="setup" method="post" action="/save" accept-charset="utf-8">
-      <input type="hidden" name="nonce" value="__SETUP_NONCE__">
-      <h2 id="selected-name" class="selection" hidden></h2>
-      <label id="ssid-field">Network name
-        <input id="ssid" name="ssid" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" required>
-      </label>
-      <label id="password-field">Wi-Fi password
-        <input id="password" type="password" name="password" minlength="8" maxlength="64" autocomplete="new-password" autocapitalize="none" spellcheck="false">
-      </label>
-      <button class="connect" type="submit" id="save">Save network</button>
-      <button class="text-button" type="button" id="change" hidden>Change network</button>
-    </form>
-  </main>
-  <script>
-    const nearby = document.getElementById('nearby');
-    const chooser = document.getElementById('chooser');
-    const intro = document.getElementById('intro');
-    const scan = document.getElementById('scan');
-    const status = document.getElementById('status');
-    const networks = document.getElementById('networks');
-    const form = document.getElementById('setup');
-    const ssid = document.getElementById('ssid');
-    const password = document.getElementById('password');
-    const ssidField = document.getElementById('ssid-field');
-    const passwordField = document.getElementById('password-field');
-    const selectedName = document.getElementById('selected-name');
-    const connect = document.getElementById('connect');
-    const connectForm = document.getElementById('connect-form');
-    const save = document.getElementById('save');
-    const saved = document.getElementById('saved');
-    const profiles = document.getElementById('profiles');
-    const savedStatus = document.getElementById('saved-status');
-    const feedback = document.getElementById('feedback');
-    const change = document.getElementById('change');
-    const manual = document.getElementById('manual');
-    const nonce = form.elements.nonce.value;
-    let previousChoice = manual;
-    let profileCount = 0;
-    let busy = false;
-    let connecting = false;
-
-    function message(text) {
-      feedback.textContent = text;
-      feedback.hidden = false;
-    }
-
-    function updateControls() {
-      save.disabled = busy || connecting;
-      connect.disabled = busy || connecting || profileCount === 0;
-      for (const button of profiles.querySelectorAll('button')) {
-        button.disabled = busy || connecting;
-      }
-    }
-
-    async function post(path, values) {
-      const body = new URLSearchParams(values);
-      body.set('nonce', nonce);
-      const response = await fetch(path, {
-        method: 'POST',
-        headers: {'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json'},
-        body
-      });
-      const result = await response.json();
-      if (!response.ok || result.ok !== true) {
-        throw new Error(result.message || 'Could not save the change. Try again.');
-      }
-      return result;
-    }
-
-    async function refreshProfiles() {
-      const response = await fetch('/profiles', {cache: 'no-store', headers: {Accept: 'application/json'}});
-      if (!response.ok) throw new Error('Could not reload saved networks. Reload this page to check the list.');
-      const result = await response.json();
-      if (!Array.isArray(result.profiles) || result.profiles.length > 5 ||
-          result.profiles.some(item => !item || typeof item.ssid !== 'string' || !item.ssid)) {
-        throw new Error('Could not read the saved network list. Reload this page.');
-      }
-      profiles.replaceChildren();
-      profileCount = result.profiles.length;
-      if (typeof result.warning === 'string' && result.warning) message(result.warning);
-      savedStatus.textContent = profileCount ? 'The first network is tried first. Others are backups.' : 'No networks saved yet.';
-      for (const item of result.profiles) {
-        const row = document.createElement('li');
-        row.className = 'saved-network';
-        const name = document.createElement('strong');
-        name.className = 'saved-name';
-        name.textContent = item.ssid;
-        if (item.preferred) {
-          const order = document.createElement('span');
-          order.className = 'saved-order';
-          order.textContent = 'First';
-          name.append(order);
-        }
-        const actions = document.createElement('div');
-        actions.className = 'saved-actions';
-        if (!item.preferred) {
-          const prefer = document.createElement('button');
-          prefer.className = 'text-button';
-          prefer.type = 'button';
-          prefer.textContent = 'Use first';
-          prefer.setAttribute('aria-label', 'Try ' + item.ssid + ' first');
-          prefer.addEventListener('click', () => mutate('/prefer', {ssid: item.ssid}));
-          actions.append(prefer);
-        }
-        const forget = document.createElement('button');
-        forget.className = 'text-button';
-        forget.type = 'button';
-        forget.textContent = 'Forget';
-        forget.setAttribute('aria-label', 'Forget ' + item.ssid);
-        forget.addEventListener('click', () => mutate('/forget', {ssid: item.ssid}));
-        actions.append(forget);
-        row.append(name, actions);
-        profiles.append(row);
-      }
-      updateControls();
-    }
-
-    function showChooser() {
-      password.value = '';
-      form.hidden = true;
-      intro.hidden = false;
-      chooser.hidden = false;
-      (previousChoice.isConnected ? previousChoice : manual).focus();
-    }
-
-    async function mutate(path, values, onSaved) {
-      if (busy || connecting) return;
-      busy = true;
-      updateControls();
-      let confirmed = '';
-      try {
-        const result = await post(path, values);
-        confirmed = result.message;
-        if (onSaved) onSaved();
-        if (path === '/connect') connecting = true;
-        else await refreshProfiles();
-        if (path === '/prefer' || path === '/forget') savedStatus.focus();
-        message(confirmed);
-      } catch (error) {
-        profileCount = 0;
-        message(confirmed ? confirmed + ' Reload this page to check the saved list.' : error.message);
-        try {
-          await refreshProfiles();
-        } catch {
-          savedStatus.textContent = 'Could not reload saved networks. Reload this page.';
-        }
-      } finally {
-        busy = false;
-        updateControls();
-      }
-    }
-
-    function choose(network, button) {
-      previousChoice = button;
-      ssid.value = network ? network.ssid : '';
-      password.value = '';
-      password.required = network !== null && network.secured;
-      ssidField.hidden = network !== null;
-      passwordField.hidden = network !== null && !network.secured;
-      selectedName.hidden = network === null;
-      selectedName.textContent = network ? network.ssid : '';
-      intro.hidden = true;
-      chooser.hidden = true;
-      feedback.hidden = true;
-      change.hidden = false;
-      form.hidden = false;
-      if (!network) ssid.focus();
-      else if (network.secured) password.focus();
-      else save.focus();
-    }
-
-    function showNetworks(items) {
-      networks.replaceChildren();
-      for (const item of items) {
-        if (!item || typeof item.ssid !== 'string' || !item.ssid) continue;
-        const network = {ssid: item.ssid, secured: item.secured !== false};
-        const row = document.createElement('li');
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.className = 'network';
-        const name = document.createElement('span');
-        const security = document.createElement('span');
-        name.textContent = network.ssid;
-        security.textContent = network.secured ? 'Secured' : 'Open';
-        button.append(name, security);
-        button.addEventListener('click', () => choose(network, button));
-        row.append(button);
-        networks.append(row);
-      }
-    }
-
-    function scanFailed() {
-      status.textContent = 'Could not scan. Enter a network name or scan again.';
-      scan.disabled = false;
-    }
-
-    async function refresh(attempt = 0) {
-      try {
-        const response = await fetch('/networks', {cache: 'no-store'});
-        if (!response.ok) throw new Error('Network scan unavailable');
-        const result = await response.json();
-        if (result.scanning) {
-          if (attempt >= 15) return scanFailed();
-          window.setTimeout(() => refresh(attempt + 1), 900);
-          return;
-        }
-        if (!Array.isArray(result.networks)) throw new Error('Invalid network list');
-        showNetworks(result.networks);
-        status.textContent = networks.children.length ? 'Strongest signal first' : 'No networks found.';
-        scan.disabled = false;
-      } catch {
-        scanFailed();
-      }
-    }
-
-    manual.addEventListener('click', () => choose(null, manual));
-    change.addEventListener('click', showChooser);
-    form.addEventListener('submit', event => {
-      event.preventDefault();
-      mutate('/save', new FormData(form), showChooser);
-    });
-    connectForm.addEventListener('submit', event => {
-      event.preventDefault();
-      if (profileCount !== 0) mutate('/connect', {});
-    });
-    scan.addEventListener('click', async () => {
-      scan.disabled = true;
-      status.textContent = 'Looking for networks…';
-      try {
-        await post('/scan', {});
-        await refresh();
-      } catch {
-        scanFailed();
-      }
-    });
-    if (typeof fetch === 'function') {
-      nearby.hidden = false;
-      saved.hidden = false;
-      form.hidden = true;
-      refresh();
-      refreshProfiles().catch(error => {
-        savedStatus.textContent = error.message;
-        updateControls();
-      });
-    }
-  </script>
-</body>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Frog Wi-Fi</title>
+<style>
+:root{color-scheme:dark;font:18px system-ui;background:#080d0a;color:#e4f2e9}
+body{max-width:360px;margin:9vh auto;padding:24px}h1{font-size:30px}
+label{display:block;margin:24px 0 8px}input,button{box-sizing:border-box;width:100%;font:inherit;padding:14px;border-radius:12px;border:1px solid #466052;background:#14261b;color:inherit}
+button{margin-top:24px;background:#b6e78c;color:#102a17;font-weight:650}small{color:#a8bbae}p{line-height:1.5}
+.frog{font:28px monospace;color:#91d46c;white-space:pre;text-align:center}#status{min-height:3em}
+</style>
+<div class="frog" aria-hidden="true">  ◉   ◉
+ (  ─  )
+  /___\</div>
+<h1>Connect your Frog</h1>
+<p>Enter one 2.4 GHz Wi-Fi network. Your Frog will remember it after sleep.</p>
+<form id="setup">
+<label for="ssid">Wi-Fi name</label>
+<input id="ssid" name="ssid" required maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false">
+<label for="password">Password</label>
+<input id="password" name="password" type="password" maxlength="64" autocomplete="new-password">
+<small>Leave blank for an open network.</small>
+<button>Save and connect</button>
+</form>
+<p id="status" role="status" aria-live="polite"></p>
+<script>
+const form=document.querySelector('#setup'),status=document.querySelector('#status');
+form.addEventListener('submit',async event=>{
+  event.preventDefault();const button=form.querySelector('button');button.disabled=true;
+  status.textContent='Saving…';
+  try{
+    const ssid=form.elements.ssid.value,password=form.elements.password.value;
+    if(new TextEncoder().encode(ssid).length>32)throw new Error('Wi-Fi name must fit in 32 bytes.');
+    const response=await fetch('/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ssid,password,nonce:'__SETUP_NONCE__'})});
+    const text=await response.text();if(!response.ok)throw new Error(text);
+    status.textContent=text;
+  }catch(error){status.textContent=error.message;button.disabled=false;}
+});
+</script>
 </html>

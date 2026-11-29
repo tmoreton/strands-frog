@@ -1,26 +1,16 @@
-#!/bin/bash
+#!/usr/bin/env bash
 set -euo pipefail
 
 cloud_dir=$(cd -- "$(dirname -- "$0")" && pwd)
 output=${1:-"$cloud_dir/function.zip"}
 output_dir=$(cd -- "$(dirname -- "$output")" && pwd)
 output="$output_dir/$(basename -- "$output")"
-build_dir=$(mktemp -d "$cloud_dir/.lambda-build.XXXXXXXX")
-trap 'rm -rf -- "$build_dir"' EXIT
-
-export UV_CACHE_DIR=${UV_CACHE_DIR:-"$cloud_dir/.uv-cache"}
-export UV_PYTHON_INSTALL_DIR=${UV_PYTHON_INSTALL_DIR:-"$cloud_dir/.python"}
-uv pip install --target "$build_dir/stage" --python-version 3.12 \
-    --python-platform aarch64-manylinux_2_28 --only-binary :all: \
-    --requirement "$cloud_dir/requirements.txt"
-
-cp -- "$cloud_dir/handler.py" "$cloud_dir/voice_support.py" "$build_dir/stage/"
-# Ship Python 3.12 bytecode so cold starts can skip compiling dependency sources.
-uv run --no-project --python 3.12 python -m compileall -q \
-    --invalidation-mode checked-hash -d /var/task "$build_dir/stage"
+command -v cargo >/dev/null || { echo "Install Rust with rustup first." >&2; exit 1; }
+command -v zig >/dev/null || { echo "Install Zig for the Linux ARM64 cross-build." >&2; exit 1; }
+cargo lambda --version >/dev/null
 (
-    cd -- "$build_dir/stage"
-    zip -q -r "$build_dir/function.zip" .
+    cd -- "$cloud_dir"
+    cargo lambda build --release --arm64 --output-format zip --locked
 )
-mv -- "$build_dir/function.zip" "$output"
+cp -- "$cloud_dir/target/lambda/frog-voice/bootstrap.zip" "$output"
 printf 'Built %s\n' "$output"
